@@ -1,3 +1,4 @@
+import { PATCH_LEVEL_HIDDEN_WINDOW_DAYS, softwareProduct } from '@exdomainvault/shared';
 import type { SoftwareIntel } from '../types.ts';
 import type { EolStatus } from './contract.ts';
 import { parseVersion, versionInRange } from './version.ts';
@@ -63,4 +64,28 @@ export function matchAdvisories(
   return rangedKevAdvisories(product, advisories).filter((a) =>
     a.ranges.some((r) => versionInRange(version, r)),
   );
+}
+
+/**
+ * Known-exploited advisories of a `patchLevelHidden` product (ASP.NET) that apply WITHOUT a version:
+ * KEV entries for the product added to the catalogue within `PATCH_LEVEL_HIDDEN_WINDOW_DAYS` before
+ * `now` (NVD ranges are not needed and ignored). Empty for every other product, and for entries
+ * without a KEV date or dated after `now`. Sorted by CVE id.
+ */
+export function hiddenPatchAdvisories(
+  product: string,
+  advisories: SoftwareIntel['advisories'],
+  now: string,
+): Advisory[] {
+  if (softwareProduct(product)?.patchLevelHidden !== true) return [];
+  const nowMs = Date.parse(now);
+  if (Number.isNaN(nowMs)) return [];
+  const earliest = nowMs - PATCH_LEVEL_HIDDEN_WINDOW_DAYS * 86_400_000;
+  return advisories
+    .filter((a) => {
+      if (a.product !== product || !a.kev || !a.kevDateAdded) return false;
+      const added = Date.parse(`${a.kevDateAdded.slice(0, 10)}T00:00:00Z`);
+      return !Number.isNaN(added) && added >= earliest && added <= nowMs;
+    })
+    .sort((a, b) => (a.cveId < b.cveId ? -1 : a.cveId > b.cveId ? 1 : 0));
 }

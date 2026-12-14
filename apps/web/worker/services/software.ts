@@ -1,13 +1,13 @@
 import { schema, type Database } from '@exdomainvault/database';
 import {
   eolStatus,
-  matchAdvisories,
-  preciseEnough,
+  knownExploitedMatches,
   type ObservationSet,
   type SoftwareIntel,
   type SoftwareSighting,
 } from '@exdomainvault/rules';
 import {
+  SOFTWARE_PRODUCTS,
   softwareProduct,
   type CurrentUser,
   type SoftwareItem,
@@ -51,6 +51,19 @@ type InventoryRow = typeof softwareInventory.$inferSelect;
  * produced ranges (`nvd_status = 'ok'`; empty-range rows cannot match any version). Undefined when
  * no feed has ever synced, so software rules skip rather than report "no intelligence = fine".
  */
+/** Catalogue products matched without a version (ASP.NET; see `knownExploitedMatches`). */
+export const PATCH_LEVEL_HIDDEN_PRODUCTS = SOFTWARE_PRODUCTS.filter((p) => p.patchLevelHidden).map(
+  (p) => p.key,
+);
+
+/**
+ * Advisories the matcher can use: NVD ranges read (`nvd_status = 'ok'`), or any row of a
+ * patch-level-hidden product (matched without ranges, so it does not wait for NVD).
+ */
+export function advisoryUsable(): SQL {
+  return sql`(${eq(vulnerabilityAdvisories.nvdStatus, 'ok')} or ${inArray(vulnerabilityAdvisories.product, PATCH_LEVEL_HIDDEN_PRODUCTS)})`;
+}
+
 export async function loadSoftwareIntel(
   db: Database,
   products: readonly string[],
@@ -83,12 +96,7 @@ export async function loadSoftwareIntel(
         title: vulnerabilityAdvisories.title,
       })
       .from(vulnerabilityAdvisories)
-      .where(
-        and(
-          inArray(vulnerabilityAdvisories.product, keys),
-          eq(vulnerabilityAdvisories.nvdStatus, 'ok'),
-        ),
-      )
+      .where(and(inArray(vulnerabilityAdvisories.product, keys), advisoryUsable()))
       .orderBy(asc(vulnerabilityAdvisories.product), asc(vulnerabilityAdvisories.cveId)),
   ]);
   return { asOf: asOf.toISOString(), eolCycles: cycles, advisories };
@@ -223,11 +231,10 @@ export async function statusComputer(db: Database, products: readonly string[], 
   const nowIso = now.toISOString();
   const cache = new Map<string, Status>();
   return (product: string, version: string | null): Status => {
-    if (version === null) return { eol: null, knownExploited: [] };
-    const key = `${product}|${version}`;
+    const key = `${product}|${version ?? ''}`;
     const hit = cache.get(key);
     if (hit) return hit;
-    const eol = eolStatus(product, version, intel.eolCycles, nowIso);
+    const eol = version === null ? null : eolStatus(product, version, intel.eolCycles, nowIso);
     const status: Status = {
       eol: eol
         ? {
@@ -237,7 +244,7 @@ export async function statusComputer(db: Database, products: readonly string[], 
             latestInCycle: eol.latestInCycle,
           }
         : null,
-      knownExploited: matchAdvisories(product, version, intel.advisories)
+      knownExploited: knownExploitedMatches(product, version, intel.advisories, nowIso)
         .filter((a) => a.kev)
         .map((a) => ({ cveId: a.cveId, cvss: a.cvss, ransomware: a.ransomware })),
     };
@@ -327,10 +334,13 @@ export function statusCandidateConditions(db: Database, status: 'eol' | 'kev'): 
       : db
           .selectDistinct({ p: vulnerabilityAdvisories.product })
           .from(vulnerabilityAdvisories)
-          .where(
-            and(eq(vulnerabilityAdvisories.kev, true), eq(vulnerabilityAdvisories.nvdStatus, 'ok')),
-          );
-  return [isNotNull(softwareInventory.version), inArray(softwareInventory.product, intelProducts)];
+          .where(and(eq(vulnerabilityAdvisories.kev, true), advisoryUsable()));
+  return [
+    status === 'kev'
+      ? sql`(${isNotNull(softwareInventory.version)} or ${inArray(softwareInventory.product, PATCH_LEVEL_HIDDEN_PRODUCTS)})`
+      : isNotNull(softwareInventory.version),
+    inArray(softwareInventory.product, intelProducts),
+  ];
 }
 
 /** Whether a computed status passes the `status` filter. */
@@ -395,11 +405,9 @@ export async function listSoftware(
   const matching = candidates
     .map((r) => ({ r, s: status(r.row.product, r.row.version) }))
     .filter(
-      ({ r, s }) =>
+      ({ s }) =>
         (query.status === 'all' || matchesStatus(query.status, s)) &&
-        (!query.cve ||
-          (preciseEnough(r.row.version ?? '') &&
-            s.knownExploited.some((k) => k.cveId === query.cve))),
+        (!query.cve || s.knownExploited.some((k) => k.cveId === query.cve)),
     );
   return {
     items: matching.slice(offset, offset + query.pageSize).map(({ r, s }) => toSoftwareItem(r, s)),

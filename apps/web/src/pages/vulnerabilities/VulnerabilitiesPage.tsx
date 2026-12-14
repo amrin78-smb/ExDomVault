@@ -56,6 +56,11 @@ export function VulnerabilitiesPage() {
             reported version falls inside the vulnerable range, not that the host is exploitable or
             compromised. Check with the system owner or the package manager first.
           </p>
+          <p className="mt-0.5">
+            ASP.NET never reports its version or patch level, so every host showing ASP.NET is
+            listed for known-exploited .NET Framework CVEs that CISA added in the last 365 days,
+            until someone verifies the update on the server.
+          </p>
         </InfoNote>
         <Card>
           <div className="mb-4 flex flex-wrap items-end gap-3">
@@ -98,8 +103,8 @@ export function VulnerabilitiesPage() {
                         <Link to="/settings?tab=intel" className={linkClass}>
                           Settings → Intelligence feeds
                         </Link>
-                        ). Hidden versions cannot be matched, so an empty list is not proof of
-                        safety.
+                        ). Hidden versions cannot be matched (except ASP.NET, which never reports
+                        one), so an empty list is not proof of safety.
                       </>
                     ),
                   }

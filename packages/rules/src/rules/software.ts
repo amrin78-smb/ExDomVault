@@ -1,7 +1,12 @@
 import { softwareProduct } from '@exdomainvault/shared';
 import type { SoftwareSighting } from '../software/contract.ts';
 import { extractSoftware, sightingLocation } from '../software/extract.ts';
-import { eolStatus, matchAdvisories, rangedKevAdvisories } from '../software/intel.ts';
+import {
+  eolStatus,
+  hiddenPatchAdvisories,
+  matchAdvisories,
+  rangedKevAdvisories,
+} from '../software/intel.ts';
 import { parseVersion } from '../software/version.ts';
 import type {
   Advisory,
@@ -60,6 +65,7 @@ const VENDOR_PAGES: Record<string, string> = {
   openssl: 'https://openssl-library.org/news/vulnerabilities/',
   openssh: 'https://www.openssh.com/security.html',
   microsoft_iis: 'https://msrc.microsoft.com/update-guide',
+  aspnet: 'https://msrc.microsoft.com/update-guide',
   nodejs: 'https://nodejs.org/en/about/previous-releases',
   postgresql: 'https://www.postgresql.org/support/security/',
   exim: 'https://www.exim.org/static/doc/security/',
@@ -246,9 +252,32 @@ export function preciseEnough(version: string): boolean {
   return p !== null && (p.numbers.length >= 2 || p.suffix !== '');
 }
 
+/**
+ * The known-exploited advisories that possibly affect `product` at `version` — the single matcher
+ * shared by SOFT-002 and every read model (software list/summary, GET /vulnerabilities, search):
+ * - `patchLevelHidden` products (ASP.NET): recent KEV entries for the product, version ignored
+ *   (`hiddenPatchAdvisories`);
+ * - otherwise: a version precise enough to range-match inside an NVD range (`matchAdvisories`);
+ *   a hidden or too-coarse version matches nothing.
+ */
+export function knownExploitedMatches(
+  product: string,
+  version: string | null,
+  advisories: SoftwareIntel['advisories'],
+  now: string,
+): SoftwareIntel['advisories'][number][] {
+  if (softwareProduct(product)?.patchLevelHidden === true) {
+    return hiddenPatchAdvisories(product, advisories, now);
+  }
+  if (!version || !preciseEnough(version)) return [];
+  return matchAdvisories(product, version, advisories);
+}
+
+const isPatchLevelHidden = (product: string) => softwareProduct(product)?.patchLevelHidden === true;
+
 export const soft002: Rule = {
   id: 'SOFT-002',
-  version: 1,
+  version: 2,
   category: 'software',
   title: 'Version possibly affected by a known-exploited vulnerability',
   requires: [],
@@ -257,16 +286,22 @@ export const soft002: Rule = {
   defaultConfidence: 'medium',
   manualResolution: true,
   evidenceRequirements:
-    'A successful http observation with evidence.server / evidence.xPoweredBy (`http_headers`) or a successful open port observation with evidence.product / evidence.version (`service_identification`), plus CISA KEV advisories with NVD affected version ranges in `context.softwareIntel`. Advisories without ranges are ignored. Without feed data the rule produces nothing.',
+    'A successful http observation with evidence.server / evidence.xPoweredBy (`http_headers`) or a successful open port observation with evidence.product / evidence.version (`service_identification`), plus CISA KEV advisories with NVD affected version ranges in `context.softwareIntel`. Advisories without ranges are ignored, except for products whose patch level is never disclosed (ASP.NET), which need no ranges. Without feed data the rule produces nothing.',
   detection:
-    'A catalogue product reports a version (at least two numeric segments, e.g. not `Apache/2`) inside ANY affected range of a CISA KEV CVE for that product. One finding per location, product and CVE. Severity high; critical when the CVSS base score is 9.0 or more or KEV marks the CVE as used in ransomware campaigns. Confidence medium; low when the banner names a distribution (fixes may be backported). Wording: possibly affected — verify; never a claim of compromise.',
+    'A catalogue product reports a version (at least two numeric segments, e.g. not `Apache/2`) inside ANY affected range of a CISA KEV CVE for that product. One finding per location, product and CVE. Severity high; critical when the CVSS base score is 9.0 or more or KEV marks the CVE as used in ransomware campaigns. Confidence medium; low when the banner names a distribution (fixes may be backported). Wording: possibly affected — verify; never a claim of compromise. Products that never disclose a version or patch level (ASP.NET via `X-Powered-By: ASP.NET`, catalogue flag `patchLevelHidden`): every sighting matches each KEV CVE for the product that CISA added within the last 365 days, with confidence low.',
   resolution:
-    'A successful observation of the same source and location reports the product with a version outside every affected range of that CVE. A hidden or too-coarse version, a missing product, failed/partial evidence, or a CVE no longer in the feed does not resolve.',
+    'A successful observation of the same source and location reports the product with a version outside every affected range of that CVE. A hidden or too-coarse version, a missing product, failed/partial evidence, or a CVE no longer in the feed does not resolve. Patch-level-hidden products (ASP.NET) are never resolved automatically, because the patch cannot be observed from outside: after verifying the update, record it as accepted risk with a review date.',
   evaluate(input) {
     const out: RuleOutcome = { findings: [], checked: [] };
     const intel = input.context.softwareIntel;
     if (!intel) return out;
     for (const s of extractSoftware(input.current)) {
+      if (isPatchLevelHidden(s.product)) {
+        for (const a of hiddenPatchAdvisories(s.product, intel.advisories, input.context.now)) {
+          out.findings.push(hiddenPatchFinding(s, a, intel, input));
+        }
+        continue;
+      }
       if (!s.version || !preciseEnough(s.version)) continue;
       const candidates = rangedKevAdvisories(s.product, intel.advisories);
       if (candidates.length === 0) continue;
@@ -310,6 +345,8 @@ export const soft002: Rule = {
     const name = ev(f, 'productLabel') ?? label(product);
     const version = ev(f, 'version') ?? 'the reported version';
     const cve = ev(f, 'cveId') ?? 'the CVE';
+    if (ev(f, 'matchBasis') === 'patch_level_hidden')
+      return hiddenPatchAdvisory(f, product, name, cve);
     const distribution = ev(f, 'backportDistribution');
     const references = [
       REFS.cisaKev,
@@ -334,5 +371,62 @@ export const soft002: Rule = {
     };
   },
 };
+
+type IntelAdvisory = SoftwareIntel['advisories'][number];
+
+/** SOFT-002 finding for a patch-level-hidden product (ASP.NET): no version, confidence low. */
+function hiddenPatchFinding(
+  s: SoftwareSighting,
+  a: IntelAdvisory,
+  intel: SoftwareIntel,
+  input: EvaluationInput,
+): FindingCandidate {
+  const where = sightingLocation(s);
+  const severity: Severity = (a.cvss !== null && a.cvss >= 9) || a.ransomware ? 'critical' : 'high';
+  return {
+    hostname: hostnameOf(s, input),
+    component: `${baseComponent(s)}:${a.cveId}`,
+    title: `${label(s.product)} on ${where} possibly affected by ${a.cveId}`,
+    description: `${where} reports ${label(s.product)} ${sourceText(s.source)}. ${a.cveId} (${a.title}) affects this platform and was added to the CISA Known Exploited Vulnerabilities catalogue on ${a.kevDateAdded ?? 'an unknown date'}. ${label(s.product)} never discloses its version or patch level, so whether the fix is installed cannot be seen from outside: verify on the server. IIS also sends this header by default, so it suggests rather than proves that ASP.NET (.NET Framework) runs here. It does not mean this host has been compromised or attacked.`,
+    severity,
+    confidence: 'low',
+    exposure: exposureOf(s),
+    evidence: {
+      ...sightingEvidence(s, intel),
+      cveId: a.cveId,
+      advisoryTitle: a.title,
+      ranges: a.ranges.map((r) => ({ ...r })),
+      cvss: a.cvss,
+      kevDateAdded: a.kevDateAdded,
+      ransomware: a.ransomware,
+      matchBasis: 'patch_level_hidden',
+    },
+  };
+}
+
+function hiddenPatchAdvisory(
+  f: FindingCandidate,
+  product: string,
+  name: string,
+  cve: string,
+): Advisory {
+  return {
+    title: `Verify ${cve} is patched on ${f.hostname}`,
+    summary: `${f.hostname} reports ${name}, and ${cve} is a vulnerability in that platform which CISA lists as exploited in the wild. The patch level cannot be seen from outside, so this host is possibly affected until verified.`,
+    businessImpact:
+      'Vulnerabilities in the KEV catalogue are actively used by attackers, so an internet-facing server running the affected platform is a priority to verify. Nothing here indicates that the host was attacked.',
+    recommendedActions: [
+      `On the server, confirm whether ${name} is in use and which .NET Framework versions are installed.`,
+      `Install the vendor security update for ${cve} (see the Microsoft Security Update Guide) and restart the server if the update requires it. Operating systems that no longer receive updates cannot be fixed: isolate, upgrade or retire them.`,
+      'Update third-party applications on the server if their vendor requires it, and review the KEV entry for any additional required actions.',
+      'After verifying, record the update (KB number, date) by setting the finding to accepted risk with a review date. The patch level is not visible remotely, so the scanner cannot resolve this finding by itself.',
+    ],
+    references: [
+      REFS.cisaKev,
+      REFS.nvd(cve),
+      ...(VENDOR_PAGES[product] ? [VENDOR_PAGES[product]] : []),
+    ],
+  };
+}
 
 export const softwareRules: readonly Rule[] = [soft001, soft002];

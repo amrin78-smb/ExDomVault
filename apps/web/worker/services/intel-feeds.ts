@@ -302,6 +302,34 @@ const KEV_MATCHERS = SOFTWARE_PRODUCTS.map((p) => ({
   patterns: p.kevAliases.map((a) => new RegExp(`(^|[^a-z0-9])${escapeRegExp(a)}($|[^a-z0-9])`)),
 }));
 
+/**
+ * Signature of the alias matchers. The stored KEV validators (ETag / Last-Modified) are only used
+ * for a conditional request when they were recorded under the SAME signature: after the catalogue
+ * gains a product or alias, the next sync downloads the full catalogue once (a `304` would otherwise
+ * keep the new product's KEV rows missing until CISA publishes a new catalogue version).
+ * Stored as `<signature> <etag>` in `intel_feeds.etag` (internal, never exposed).
+ */
+export const KEV_MATCHER_SIGNATURE = (() => {
+  const text = JSON.stringify(SOFTWARE_PRODUCTS.map((p) => [p.key, p.kevAliases]));
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `m${h.toString(16).padStart(8, '0')}`;
+})();
+
+/** The stored KEV validators, or none when they were recorded under another matcher signature. */
+export function kevValidators(row: { etag: string | null; lastModified: string | null }): {
+  etag: string | null;
+  lastModified: string | null;
+} {
+  const prefix = `${KEV_MATCHER_SIGNATURE} `;
+  if (!row.etag?.startsWith(prefix)) return { etag: null, lastModified: null };
+  const etag = row.etag.slice(prefix.length);
+  return { etag: etag || null, lastModified: row.lastModified };
+}
+
 export function kevProductsFor(vendorProject: string, product: string): string[] {
   const haystack = `${vendorProject} ${product}`.toLowerCase();
   return KEV_MATCHERS.filter((m) => m.patterns.some((re) => re.test(haystack))).map((m) => m.key);
@@ -330,8 +358,7 @@ export async function syncKev(
     const res = await fetchFeed(KEV_URL, {
       fetch: deps.fetch,
       userAgent: deps.userAgent,
-      etag: claimed.etag,
-      lastModified: claimed.lastModified,
+      ...kevValidators(claimed),
       ...KEV_LIMITS,
     });
     if (res.status === 'not_found') throw new FeedError('not_found');
@@ -410,7 +437,8 @@ export async function syncKev(
     await recordSuccess(db, 'cisa_kev', now, {
       items: n,
       sourceVersion: envelope.data.catalogVersion,
-      etag: res.etag,
+      // Prefixed even without an ETag, so Last-Modified alone is also tied to the signature.
+      etag: `${KEV_MATCHER_SIGNATURE} ${res.etag ?? ''}`,
       lastModified: res.lastModified,
     });
     return 'ok';

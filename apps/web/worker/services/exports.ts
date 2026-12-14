@@ -519,10 +519,10 @@ export const loadVulnerabilities: Loader<VulnerabilitiesFilter> = async (
   tx,
   user,
   q,
-  _now,
+  now,
   limit,
 ) => {
-  const items = await vulnerabilityItems(tx, user, q);
+  const items = await vulnerabilityItems(tx, user, q, now);
   return {
     rows: items
       .slice(0, limit)

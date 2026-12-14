@@ -9,7 +9,7 @@ import type {
   Rule,
   SoftwareIntel,
 } from '../types.ts';
-import { soft001, soft002, softwareRules } from './software.ts';
+import { knownExploitedMatches, soft001, soft002, softwareRules } from './software.ts';
 
 const CHECKS = ['http_availability', 'http_headers', 'tcp_ports', 'service_identification'];
 
@@ -337,6 +337,84 @@ describe('SOFT-002 known-exploited vulnerability', () => {
         'network_service',
       ],
     ]);
+  });
+});
+
+describe('SOFT-002 patch-level-hidden products (ASP.NET)', () => {
+  const aspnet = (cveId: string, kevDateAdded: string | null, extra = {}) => ({
+    cveId,
+    product: 'aspnet',
+    ranges: [],
+    cvss: null,
+    kev: true,
+    kevDateAdded,
+    ransomware: false,
+    title: `Synthetic .NET Framework issue ${cveId}`,
+    ...extra,
+  });
+  const ASPNET_INTEL: SoftwareIntel = {
+    ...INTEL,
+    advisories: [
+      ...INTEL.advisories,
+      aspnet('CVE-2099-1001', '2026-10-01', { cvss: 9.8, ransomware: true }), // recent
+      aspnet('CVE-2099-1002', '2025-10-23'), // 364 days before NOW: inside the window
+      aspnet('CVE-2099-1003', '2025-10-01'), // older than 365 days
+      aspnet('CVE-2099-1004', '2026-11-01'), // after NOW
+      aspnet('CVE-2099-1005', null), // no KEV date
+      aspnet('CVE-2099-1006', '2026-10-01', { kev: false }), // left the catalogue
+    ],
+  };
+
+  it('matches recent KEV entries without a version, confidence low, never resolves', () => {
+    const r = run([soft002], { http: [web('Microsoft-IIS/10.0', 'ASP.NET')] }, ASPNET_INTEL);
+    expect(r.upserts.map((u) => [u.component, u.severity, u.confidence])).toEqual([
+      ['http_header:www.example.com:aspnet:CVE-2099-1001', 'critical', 'low'],
+      ['http_header:www.example.com:aspnet:CVE-2099-1002', 'high', 'low'],
+    ]);
+    expect(r.resolutions).toEqual([]);
+    const f = r.upserts[0]!;
+    expect(f.title).toBe(
+      'ASP.NET (.NET Framework) on www.example.com possibly affected by CVE-2099-1001',
+    );
+    expect(f.description).toContain('never discloses its version or patch level');
+    expect(f.description).toContain('suggests rather than proves');
+    expect(f.description).not.toMatch(/\b(is|was) (compromised|exploited)\b/);
+    expect(f.evidence).toMatchObject({
+      product: 'aspnet',
+      version: null,
+      cveId: 'CVE-2099-1001',
+      matchBasis: 'patch_level_hidden',
+    });
+    expect(f.advisory.title).toBe('Verify CVE-2099-1001 is patched on www.example.com');
+    expect(f.advisory.recommendedActions.join(' ')).toContain('accepted risk');
+    expect(f.advisory.references).toContain('https://msrc.microsoft.com/update-guide');
+  });
+
+  it('also matches a disclosed ASP.NET version the same way (it is not the patch level)', () => {
+    const r = run([soft002], { http: [web(null, 'ASP.NET/4.0.30319')] }, ASPNET_INTEL);
+    expect(r.upserts.map((u) => u.evidence['cveId'])).toEqual(['CVE-2099-1001', 'CVE-2099-1002']);
+  });
+
+  it('raises nothing without a recent entry or without ASP.NET', () => {
+    const old: SoftwareIntel = {
+      ...INTEL,
+      advisories: [aspnet('CVE-2099-1003', '2025-10-01')],
+    };
+    expect(run([soft002], { http: [web('Microsoft-IIS/10.0', 'ASP.NET')] }, old).upserts).toEqual(
+      [],
+    );
+    expect(run([soft002], { http: [web('Microsoft-IIS/10.0')] }, ASPNET_INTEL).upserts).toEqual([]);
+  });
+
+  it('knownExploitedMatches: hidden products ignore the version; others need a precise one', () => {
+    const now = '2026-10-22T00:00:00.000Z';
+    const ids = (product: string, version: string | null) =>
+      knownExploitedMatches(product, version, ASPNET_INTEL.advisories, now).map((a) => a.cveId);
+    expect(ids('aspnet', null)).toEqual(['CVE-2099-1001', 'CVE-2099-1002']);
+    expect(ids('aspnet', '4.0.30319')).toEqual(['CVE-2099-1001', 'CVE-2099-1002']);
+    expect(ids('apache_httpd', null)).toEqual([]);
+    expect(ids('apache_httpd', '2')).toEqual([]);
+    expect(ids('apache_httpd', '2.4.45')).toEqual(['CVE-2099-0001', 'CVE-2099-0002']);
   });
 });
 

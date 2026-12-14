@@ -100,7 +100,7 @@ exposure rules). Exceptions are handled as accepted risk.
 | [REG-001](#reg-001--domain-registration-expiry-within-30-days)                              | 1       | registration | Domain registration expiry within 30 days                          | high             | high               |
 | [REG-002](#reg-002--unexpected-registrar-or-nameserver-change)                              | 1       | registration | Unexpected registrar or nameserver change                          | medium           | medium             |
 | [SOFT-001](#soft-001--end-of-life-software-exposed)                                         | 1       | software     | End-of-life software exposed                                       | medium           | medium             |
-| [SOFT-002](#soft-002--version-possibly-affected-by-a-known-exploited-vulnerability)         | 1       | software     | Version possibly affected by a known-exploited vulnerability       | high             | medium             |
+| [SOFT-002](#soft-002--version-possibly-affected-by-a-known-exploited-vulnerability)         | 2       | software     | Version possibly affected by a known-exploited vulnerability       | high             | medium             |
 | [TLS-001](#tls-001--expired-or-not-yet-valid-tls-certificate)                               | 1       | tls          | Expired or not-yet-valid TLS certificate                           | high             | high               |
 | [TLS-002](#tls-002--certificate-hostname-mismatch)                                          | 1       | tls          | Certificate hostname mismatch                                      | medium           | high               |
 | [TLS-003](#tls-003--certificate-expiry-within-14-days)                                      | 1       | tls          | Certificate expiry within 14 days                                  | medium           | high               |
@@ -976,18 +976,18 @@ References:
 
 | Field                      | Value                                                         |
 | -------------------------- | ------------------------------------------------------------- |
-| Version                    | 1                                                             |
+| Version                    | 2                                                             |
 | Category                   | `software`                                                    |
 | Default severity           | high                                                          |
 | Default confidence         | medium                                                        |
 | Observation kinds required | —                                                             |
 | Profile checks (any of)    | `http_headers`, `http_availability`, `service_identification` |
 
-**Evidence required.** A successful http observation with evidence.server / evidence.xPoweredBy (`http_headers`) or a successful open port observation with evidence.product / evidence.version (`service_identification`), plus CISA KEV advisories with NVD affected version ranges in `context.softwareIntel`. Advisories without ranges are ignored. Without feed data the rule produces nothing.
+**Evidence required.** A successful http observation with evidence.server / evidence.xPoweredBy (`http_headers`) or a successful open port observation with evidence.product / evidence.version (`service_identification`), plus CISA KEV advisories with NVD affected version ranges in `context.softwareIntel`. Advisories without ranges are ignored, except for products whose patch level is never disclosed (ASP.NET), which need no ranges. Without feed data the rule produces nothing.
 
-**Detection.** A catalogue product reports a version (at least two numeric segments, e.g. not `Apache/2`) inside ANY affected range of a CISA KEV CVE for that product. One finding per location, product and CVE. Severity high; critical when the CVSS base score is 9.0 or more or KEV marks the CVE as used in ransomware campaigns. Confidence medium; low when the banner names a distribution (fixes may be backported). Wording: possibly affected — verify; never a claim of compromise.
+**Detection.** A catalogue product reports a version (at least two numeric segments, e.g. not `Apache/2`) inside ANY affected range of a CISA KEV CVE for that product. One finding per location, product and CVE. Severity high; critical when the CVSS base score is 9.0 or more or KEV marks the CVE as used in ransomware campaigns. Confidence medium; low when the banner names a distribution (fixes may be backported). Wording: possibly affected — verify; never a claim of compromise. Products that never disclose a version or patch level (ASP.NET via `X-Powered-By: ASP.NET`, catalogue flag `patchLevelHidden`): every sighting matches each KEV CVE for the product that CISA added within the last 365 days, with confidence low.
 
-**Resolution.** A successful observation of the same source and location reports the product with a version outside every affected range of that CVE. A hidden or too-coarse version, a missing product, failed/partial evidence, or a CVE no longer in the feed does not resolve. A user with `findings:triage` can also resolve it manually after review.
+**Resolution.** A successful observation of the same source and location reports the product with a version outside every affected range of that CVE. A hidden or too-coarse version, a missing product, failed/partial evidence, or a CVE no longer in the feed does not resolve. Patch-level-hidden products (ASP.NET) are never resolved automatically, because the patch cannot be observed from outside: after verifying the update, record it as accepted risk with a review date. A user with `findings:triage` can also resolve it manually after review.
 
 **Sample advisory** (for `www.example.com`): _Verify and patch PHP for CVE-2024-4577_
 

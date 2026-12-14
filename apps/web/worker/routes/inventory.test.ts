@@ -724,6 +724,56 @@ describe('GET /vulnerabilities', () => {
     ]);
   });
 
+  it('matches ASP.NET (patch level hidden) without a version while the KEV entry is recent', async () => {
+    const w = await vulnWorld();
+    const daysAgo = (d: number) => days(-d).toISOString().slice(0, 10);
+    await t.db.insert(schema.vulnerabilityAdvisories).values([
+      // NVD not read: still usable for a patch-level-hidden product.
+      {
+        cveId: 'CVE-2026-142748',
+        product: 'aspnet',
+        kev: true,
+        ransomware: true,
+        kevDateAdded: daysAgo(5),
+        title: 'Microsoft .NET Framework Code Injection Vulnerability',
+      },
+      // Older than the 365-day window: ignored.
+      {
+        cveId: 'CVE-2017-8759',
+        product: 'aspnet',
+        kev: true,
+        kevDateAdded: daysAgo(400),
+        title: 'Old .NET Framework issue',
+      },
+    ]);
+    await t.db.insert(schema.softwareInventory).values({
+      domainId: w.other.domainId,
+      hostname: 'iis.example.org',
+      source: 'http_header',
+      product: 'aspnet',
+      version: null,
+      banner: 'ASP.NET',
+      locationKey: 'http_header|iis.example.org|||aspnet',
+      firstSeenAt: at(1),
+      lastSeenAt: at(1),
+    });
+    const body = await vulns('viewer', '?sort=cve');
+    expect(body.items.map((i) => [i.cve, i.affectedHosts, i.products[0]!.product])).toEqual([
+      ['CVE-2019-11043', 2, 'php'],
+      ['CVE-2021-23017', 1, 'nginx'],
+      ['CVE-2026-142748', 1, 'aspnet'],
+    ]);
+    // The "Affected" drill-down and the software status filter agree.
+    const affected = (await get('viewer', '/software?cve=CVE-2026-142748')) as {
+      items: { hostname: string; knownExploited: { cveId: string }[] }[];
+    };
+    expect(affected.items.map((i) => [i.hostname, i.knownExploited.map((k) => k.cveId)])).toEqual([
+      ['iis.example.org', ['CVE-2026-142748']],
+    ]);
+    const kev = (await get('viewer', '/software?status=kev')) as { items: { hostname: string }[] };
+    expect(kev.items.map((i) => i.hostname)).toContain('iis.example.org');
+  });
+
   it('is empty without intelligence', async () => {
     await world();
     expect(await vulns('viewer')).toEqual({ items: [], page: 1, pageSize: 25, total: 0 });

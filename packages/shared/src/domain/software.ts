@@ -21,7 +21,21 @@ export interface SoftwareProduct {
   kevAliases: readonly string[];
   /** Header tokens (`Apache/2.4.41`) and Nmap product names (`Apache httpd`), lowercase. */
   patterns: readonly string[];
+  /**
+   * The product never discloses a version or patch level remotely (`X-Powered-By: ASP.NET`), and
+   * its fixes ship as OS/framework updates. Known-exploited CVEs for it are matched WITHOUT a
+   * version, but only while recent (`PATCH_LEVEL_HIDDEN_WINDOW_DAYS` after CISA added them): see
+   * SOFT-002 v2.
+   */
+  patchLevelHidden?: boolean;
 }
+
+/**
+ * How long after CISA adds a CVE to KEV a `patchLevelHidden` product counts as possibly affected
+ * by it. Older entries are assumed covered by the cumulative updates installed since (a host that
+ * has not been patched for a year is not detectable from outside either way).
+ */
+export const PATCH_LEVEL_HIDDEN_WINDOW_DAYS = 365;
 
 export const SOFTWARE_PRODUCTS: readonly SoftwareProduct[] = [
   {
@@ -79,6 +93,18 @@ export const SOFTWARE_PRODUCTS: readonly SoftwareProduct[] = [
     cpe: { vendor: 'microsoft', product: 'internet_information_services' },
     kevAliases: ['internet information services', 'iis'],
     patterns: ['microsoft-iis', 'microsoft iis httpd'],
+  },
+  {
+    // `X-Powered-By: ASP.NET` is IIS's default header and never carries a version. KEV files
+    // classic ASP.NET flaws under ".NET Framework" (CVE-2026-142748); ASP.NET Core is a separate
+    // product and deliberately not matched.
+    key: 'aspnet',
+    label: 'ASP.NET (.NET Framework)',
+    eolSlug: null,
+    cpe: { vendor: 'microsoft', product: '.net_framework' },
+    kevAliases: ['.net framework'],
+    patterns: ['asp.net'],
+    patchLevelHidden: true,
   },
   {
     key: 'lighttpd',

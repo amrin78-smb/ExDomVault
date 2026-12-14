@@ -12,7 +12,9 @@ import {
   extractRanges,
   feedStatus,
   intelAsOf,
+  KEV_MATCHER_SIGNATURE,
   kevProductsFor,
+  kevValidators,
   KEV_URL,
   NVD_RETRY_BACKOFF_MS,
   NVD_URL,
@@ -221,6 +223,10 @@ describe('kevProductsFor', () => {
     ['Oracle', 'MySQL Server', ['mysql']],
     ['Exim', 'Exim', ['exim']],
     ['Eximious', 'Thing', []],
+    ['Microsoft', '.NET Framework', ['aspnet']],
+    ['Microsoft', '.NET Framework, SharePoint, Visual Studio', ['aspnet']],
+    ['Microsoft', '.NET Core and Visual Studio', []],
+    ['Microsoft', 'ASP.NET Core', []],
   ])('%s %s → %j', (vendor, product, expected) => {
     expect(kevProductsFor(vendor, product)).toEqual(expected);
   });
@@ -261,7 +267,7 @@ describe('syncKev', () => {
     expect(await feedRow('cisa_kev')).toMatchObject({
       items: 2,
       sourceVersion: '2026.10.22',
-      etag: '"kev-1"',
+      etag: `${KEV_MATCHER_SIGNATURE} "kev-1"`,
       lastModified: 'Thu, 22 Oct 2026 00:00:00 GMT',
       lastError: null,
     });
@@ -277,8 +283,50 @@ describe('syncKev', () => {
     expect(await syncKev(t.db, later(25 * HOUR), deps(second.fetch))).toBe('not_modified');
     expect(second.calls[0]!.headers['If-None-Match']).toBe('"e1"');
     const row = (await feedRow('cisa_kev'))!;
-    expect(row).toMatchObject({ items: 1, sourceVersion: 'v1', etag: '"e1"' });
+    expect(row).toMatchObject({
+      items: 1,
+      sourceVersion: 'v1',
+      etag: `${KEV_MATCHER_SIGNATURE} "e1"`,
+    });
     expect(row.lastSuccessAt).toEqual(later(25 * HOUR));
+  });
+
+  it('downloads the full catalogue once after the product aliases changed', async () => {
+    const first = router({
+      [KEV_URL]: () =>
+        json(kevDoc('v1', [kevEntry('CVE-2019-11043', 'PHP', 'PHP')]), {
+          etag: '"e1"',
+          'last-modified': 'Thu, 22 Oct 2026 00:00:00 GMT',
+        }),
+    });
+    await syncKev(t.db, NOW, deps(first.fetch));
+    // Validators recorded before the catalogue changed (old signature, or none at all).
+    await t.db
+      .update(schema.intelFeeds)
+      .set({ etag: '"e1"' })
+      .where(eq(schema.intelFeeds.feed, 'cisa_kev'));
+    const second = router({
+      [KEV_URL]: () =>
+        json(
+          kevDoc('v1', [
+            kevEntry('CVE-2019-11043', 'PHP', 'PHP'),
+            kevEntry('CVE-2026-142748', 'Microsoft', '.NET Framework'),
+          ]),
+          { etag: '"e1"' },
+        ),
+    });
+    expect(await syncKev(t.db, later(25 * HOUR), deps(second.fetch))).toBe('ok');
+    expect(second.calls[0]!.headers['If-None-Match']).toBeUndefined();
+    expect(second.calls[0]!.headers['If-Modified-Since']).toBeUndefined();
+    const rows = await t.db.select().from(schema.vulnerabilityAdvisories);
+    expect(rows.map((a) => [a.cveId, a.product]).sort()).toEqual([
+      ['CVE-2019-11043', 'php'],
+      ['CVE-2026-142748', 'aspnet'],
+    ]);
+    expect(kevValidators({ etag: '"e1"', lastModified: 'x' })).toEqual({
+      etag: null,
+      lastModified: null,
+    });
   });
 
   it('keeps NVD data on refresh and marks CVEs that left the catalogue kev=false', async () => {

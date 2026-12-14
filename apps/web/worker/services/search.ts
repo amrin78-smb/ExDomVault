@@ -1,5 +1,5 @@
 import type { Database } from '@exdomainvault/database';
-import { matchAdvisories } from '@exdomainvault/rules';
+import { knownExploitedMatches } from '@exdomainvault/rules';
 import { normaliseDomain } from '@exdomainvault/shared/hostname';
 import {
   SEARCH_GROUP_LIMIT,
@@ -245,14 +245,16 @@ export async function search(db: Database, user: User, q: string): Promise<Searc
 
 /**
  * CVEs whose id contains `cveTerm` and that POSSIBLY affect at least one visible reported version
- * (the SOFT-002 / GET /vulnerabilities matching: KEV advisory with NVD ranges). `affectedHosts` =
+ * (the SOFT-002 / GET /vulnerabilities matching, `knownExploitedMatches`). `affectedHosts` =
  * distinct hosts (hostname, else IP) reporting an affected version.
  */
 async function searchVulnerabilities(
   db: Database,
   user: User,
   cveTerm: string,
+  now: Date = new Date(),
 ): Promise<SearchResponse['vulnerabilities']> {
+  const nowIso = now.toISOString();
   const candidates = await rowsOf<{ cve: string; kev: boolean; products: string[] }>(
     db,
     sql`select v.cve_id as cve, bool_or(v.kev) as kev, array_agg(distinct v.product) as products
@@ -272,8 +274,7 @@ async function searchVulnerabilities(
   const wanted = new Set(candidates.map((c) => c.cve));
   const hosts = new Map<string, Set<string>>();
   for (const g of groups) {
-    if (g.version === null) continue;
-    for (const a of matchAdvisories(g.product, g.version, intel.advisories)) {
+    for (const a of knownExploitedMatches(g.product, g.version, intel.advisories, nowIso)) {
       if (!wanted.has(a.cveId)) continue;
       const set = hosts.get(a.cveId) ?? new Set<string>();
       for (const h of g.hosts) set.add(h);

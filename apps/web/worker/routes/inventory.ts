@@ -42,11 +42,12 @@ export function certificateRoutes(deps: InventoryRouteDeps = {}) {
   });
 }
 
-export function vulnerabilityRoutes() {
+export function vulnerabilityRoutes(deps: InventoryRouteDeps = {}) {
+  const now = deps.now ?? (() => new Date());
   return new Hono<AppBindings>().get('/', requirePermission('findings:read'), async (c) => {
     const query = parseQuery(c, vulnerabilitiesQuerySchema);
     const db = await c.get('db')();
-    const res: VulnerabilitiesResponse = await listVulnerabilities(db, c.get('user'), query);
+    const res: VulnerabilitiesResponse = await listVulnerabilities(db, c.get('user'), query, now());
     return c.json(res);
   });
 }

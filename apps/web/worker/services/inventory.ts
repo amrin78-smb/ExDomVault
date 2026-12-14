@@ -1,5 +1,5 @@
 import type { Database } from '@exdomainvault/database';
-import { matchAdvisories, preciseEnough } from '@exdomainvault/rules';
+import { knownExploitedMatches } from '@exdomainvault/rules';
 import {
   CERTIFICATE_EXPIRING_DAYS,
   CERTIFICATE_STATUSES,
@@ -19,7 +19,13 @@ import {
 import { canonicalIp } from '@exdomainvault/shared/net';
 import { sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
-import { loadSoftwareIntel } from './software.ts';
+import { loadSoftwareIntel, PATCH_LEVEL_HIDDEN_PRODUCTS } from './software.ts';
+
+const sqlList = (values: readonly string[]): SQL =>
+  sql`(${sql.join(
+    values.map((v) => sql`${v}`),
+    sql`, `,
+  )})`;
 
 /**
  * Cross-domain inventory views (Milestone 13): GET /ports, /certificates, /vulnerabilities.
@@ -421,7 +427,7 @@ export async function listCertificates(
 
 interface VersionGroup {
   product: string;
-  version: string;
+  version: string | null;
   hosts: string[];
   domains: string[];
 }
@@ -437,8 +443,9 @@ function compareCve(a: string, b: string): number {
 
 /**
  * One row per CVE that possibly affects at least one disclosed version in the (visible) software
- * inventory, matched exactly like SOFT-002: a version precise enough to range-match inside any NVD
- * range of a CISA KEV advisory for the product (`matchAdvisories`). Hosts are distinct inventory
+ * inventory, matched exactly like SOFT-002 (`knownExploitedMatches`): a version precise enough to
+ * range-match inside any NVD range of a CISA KEV advisory for the product, or — for products whose
+ * patch level is never disclosed (ASP.NET) — any sighting while the KEV entry is recent. Hosts are distinct inventory
  * locations (hostname, else address); `openFindings` counts active SOFT-002 findings naming the CVE
  * (`evidence.cveId`). Asset owners see only inventory rows and findings on assets they own.
  * Every advisory the matcher considers is a KEV entry, so `kev=false` yields an empty list.
@@ -447,7 +454,9 @@ export async function vulnerabilityItems(
   db: Database,
   user: User,
   q: VulnerabilitiesFilter,
+  now: Date,
 ): Promise<VulnerabilityItem[]> {
+  const nowIso = now.toISOString();
   const empty: VulnerabilityItem[] = [];
   const ownerOnly = owner(user)
     ? sql`and si.asset_id in (select id from assets where owner_user_id = ${user.id})`
@@ -458,10 +467,11 @@ export async function vulnerabilityItems(
                array_agg(distinct coalesce(si.hostname, host(si.ip_address))) as hosts,
                array_agg(distinct si.domain_id::text) as domains
         from software_inventory si
-        where si.version is not null
+        where (si.version is not null or si.product in ${sqlList(PATCH_LEVEL_HIDDEN_PRODUCTS)})
           and si.product in (
             select va.product from vulnerability_advisories va
-            where va.kev and va.nvd_status = 'ok')
+            where va.kev
+              and (va.nvd_status = 'ok' or va.product in ${sqlList(PATCH_LEVEL_HIDDEN_PRODUCTS)}))
           ${ownerOnly}
         group by si.product, si.version
         order by si.product, si.version
@@ -482,8 +492,7 @@ export async function vulnerabilityItems(
   }
   const byCve = new Map<string, Acc>();
   for (const g of groups) {
-    if (!preciseEnough(g.version)) continue;
-    for (const a of matchAdvisories(g.product, g.version, intel.advisories)) {
+    for (const a of knownExploitedMatches(g.product, g.version, intel.advisories, nowIso)) {
       let acc = byCve.get(a.cveId);
       if (!acc) {
         acc = {
@@ -572,8 +581,9 @@ export async function listVulnerabilities(
   db: Database,
   user: User,
   q: VulnerabilitiesQuery,
+  now: Date,
 ): Promise<VulnerabilitiesResponse> {
-  const items = await vulnerabilityItems(db, user, q);
+  const items = await vulnerabilityItems(db, user, q, now);
   const offset = (q.page - 1) * q.pageSize;
   return {
     items: items.slice(offset, offset + q.pageSize),

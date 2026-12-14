@@ -108,7 +108,7 @@ export function createApp(deps: AppDeps = {}) {
   // Milestone 13: cross-domain inventory views.
   authed.route('/ports', portRoutes());
   authed.route('/certificates', certificateRoutes({ now: deps.now }));
-  authed.route('/vulnerabilities', vulnerabilityRoutes());
+  authed.route('/vulnerabilities', vulnerabilityRoutes({ now: deps.now }));
   authed.route('/attack-surface', attackSurfaceRoutes({ now: deps.now }));
   // Milestone 14: change timeline.
   authed.route('/changes', changeRoutes({ now: deps.now }));
