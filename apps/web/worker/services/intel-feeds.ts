@@ -616,7 +616,10 @@ const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * fetched (`nvd_fetched_at` null) and not in back-off: a failed lookup records `nvd_status =
  * 'error'` and its attempt time (`updated_at`) and is retried after `NVD_RETRY_BACKOFF_MS`.
  * Outcomes: `ok` (ranges for the catalogue CPE), `no_product_match` (CVE exists, no CPE of the
- * product: empty ranges, never matches a host), `not_found`. Rate limiting is respected twice:
+ * product: empty ranges, never matches a host), `not_found` (NVD answered with no record). An HTTP
+ * 404 is never "not found": NVD uses it to refuse the request (with a key: "Invalid apiKey"); the
+ * run then records `nvd_api_key_rejected` and continues without the key at the public rate and batch
+ * size, or stops (`nvd_request_refused`) when even keyless requests are refused. Rate limiting is respected twice:
  * an in-run sliding window (5 or 50 requests / 30 s) and a feed claim that keeps cron runs at
  * least one window apart. A `rate_limited` answer stops the batch without penalising the CVE.
  */
@@ -646,12 +649,15 @@ export async function syncNvd(db: Database, now: Date, deps: IntelDeps): Promise
   if (!claimed) return 'skipped';
 
   return guarded(db, 'nvd', now, deps, async () => {
-    const limiter = new RateLimiter(
-      hasKey ? NVD_RATE_WITH_KEY : NVD_RATE_NO_KEY,
-      NVD_WINDOW_MS,
-      deps.clock ?? Date.now,
-      deps.sleep ?? realSleep,
-    );
+    const newLimiter = (keyed: boolean) =>
+      new RateLimiter(
+        keyed ? NVD_RATE_WITH_KEY : NVD_RATE_NO_KEY,
+        NVD_WINDOW_MS,
+        deps.clock ?? Date.now,
+        deps.sleep ?? realSleep,
+      );
+    let useKey = hasKey;
+    let limiter = newLimiter(useKey);
     const cveIds = due.map((d) => d.cveId);
     const rows = await db
       .select()
@@ -660,29 +666,44 @@ export async function syncNvd(db: Database, now: Date, deps: IntelDeps): Promise
     let fetched = 0;
     let firstError: string | null = null;
 
+    let lookups = 0;
+    const lookup = (cveId: string) =>
+      fetchFeed(`${NVD_URL}?cveId=${encodeURIComponent(cveId)}`, {
+        fetch: deps.fetch,
+        userAgent: deps.userAgent,
+        headers: useKey && deps.nvdApiKey ? { apiKey: deps.nvdApiKey } : {},
+        ...NVD_LIMITS,
+      });
     for (const cveId of cveIds) {
+      // After falling back to keyless access, stay within the keyless batch size.
+      if (!useKey && hasKey && lookups >= NVD_BATCH_NO_KEY) break;
       const targets = rows.filter((r) => r.cveId === cveId);
       await limiter.acquire();
+      lookups++;
       let cve: NvdCve | null;
       try {
-        const res = await fetchFeed(`${NVD_URL}?cveId=${encodeURIComponent(cveId)}`, {
-          fetch: deps.fetch,
-          userAgent: deps.userAgent,
-          headers: deps.nvdApiKey ? { apiKey: deps.nvdApiKey } : {},
-          ...NVD_LIMITS,
-        });
-        if (res.status === 'not_modified') throw new FeedError('unexpected_not_modified');
-        if (res.status === 'not_found') {
-          cve = null;
-        } else {
-          const parsed = nvdResponseSchema.safeParse(res.body);
-          if (!parsed.success) throw new FeedError('invalid_schema');
-          cve = parsed.data.vulnerabilities.find((v) => v.cve.id === cveId)?.cve ?? null;
+        let res = await lookup(cveId);
+        // NVD answers an unknown CVE with 200 and no results; a 404 means the request itself was
+        // refused — with an API key, "Invalid apiKey" (expired or revoked key). Never record that
+        // as the CVE being absent: report it and continue without the key at the public rate.
+        if (res.status === 'not_found' && useKey) {
+          firstError ??= 'nvd_api_key_rejected';
+          deps.logger?.warn('intel_nvd_api_key_rejected', {});
+          useKey = false;
+          limiter = newLimiter(false);
+          await limiter.acquire();
+          res = await lookup(cveId);
         }
+        if (res.status === 'not_modified') throw new FeedError('unexpected_not_modified');
+        if (res.status === 'not_found') throw new FeedError('nvd_request_refused');
+        const parsed = nvdResponseSchema.safeParse(res.body);
+        if (!parsed.success) throw new FeedError('invalid_schema');
+        cve = parsed.data.vulnerabilities.find((v) => v.cve.id === cveId)?.cve ?? null;
       } catch (err) {
         const errorClass = errorClassOf(err);
         firstError ??= errorClass;
-        if (errorClass === 'rate_limited') break; // not the CVE's fault: no back-off recorded
+        // Not the CVE's fault: stop the batch without recording a back-off.
+        if (errorClass === 'rate_limited' || errorClass === 'nvd_request_refused') break;
         await db
           .update(vulnerabilityAdvisories)
           .set({ nvdStatus: 'error', updatedAt: now })

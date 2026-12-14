@@ -591,6 +591,36 @@ describe('syncNvd', () => {
     expect(idle.calls).toHaveLength(0);
   });
 
+  it('never records a 404 as "not found": a rejected key falls back to keyless requests', async () => {
+    await seedAdvisory('CVE-2026-142748', 'aspnet', later(-2 * HOUR));
+    await seedAdvisory('CVE-2019-11043', 'php', later(-1 * HOUR));
+    const r = router({}, (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (headers.apiKey) return new Response(null, { status: 404 }); // "Invalid apiKey."
+      const id = new URL(url).searchParams.get('cveId')!;
+      return json(nvdDoc(nvdCve(id, [], { cvssMetricV31: metric(9.8) })));
+    });
+    const opts = { nvdApiKey: 'expired', sleep: async () => {} };
+    expect(await syncNvd(t.db, NOW, deps(r.fetch, opts))).toBe('ok');
+    expect(r.calls.map((c) => c.headers.apiKey ?? null)).toEqual(['expired', null, null]);
+    expect(await adv('CVE-2026-142748')).toMatchObject({
+      nvdStatus: 'no_product_match',
+      cvss: 9.8,
+    });
+    expect(await adv('CVE-2019-11043')).toMatchObject({ nvdStatus: 'no_product_match' });
+    const status = await feedStatus(t.db);
+    expect(status.feeds.find((f) => f.feed === 'nvd')).toMatchObject({
+      lastError: 'nvd_api_key_rejected',
+    });
+  });
+
+  it('stops without marking CVEs when NVD refuses even keyless requests', async () => {
+    await seedAdvisory('CVE-2026-142748', 'aspnet');
+    const r = router({}, () => new Response(null, { status: 404 }));
+    expect(await syncNvd(t.db, NOW, deps(r.fetch))).toBe('error:nvd_request_refused');
+    expect(await adv('CVE-2026-142748')).toMatchObject({ nvdStatus: null, nvdFetchedAt: null });
+  });
+
   it('fetches a CVE once for several products and sends no apiKey without a key', async () => {
     await seedAdvisory('CVE-2022-1000', 'mysql');
     await seedAdvisory('CVE-2022-1000', 'mariadb');
