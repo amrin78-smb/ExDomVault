@@ -273,7 +273,7 @@ describe('HTTP rules metadata and advisories', () => {
       expect(r.requiresChecks.length).toBeGreaterThan(0);
     }
     expect(http004.requiresChecks).toEqual(['http_headers']);
-    expect(http005.requiresChecks).toEqual(['http_headers']);
+    expect(http005.requiresChecks).toEqual(['http_headers', 'perimeter_web']);
   });
 
   it('advisories have actions and references and no compromise claims', () => {

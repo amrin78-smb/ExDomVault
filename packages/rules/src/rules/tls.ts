@@ -26,6 +26,8 @@ const DAY_MS = 86_400_000;
 const EXPIRY_WINDOW_DAYS = 14;
 const EXPIRY_HIGH_DAYS = 3;
 const TLS_CHECKS = ['tls_certificate', 'tls_configuration'] as const;
+/** TLS rules that also run on perimeter jobs (no-SNI handshakes of the `perimeter_web` check). */
+const TLS_AND_PERIMETER_CHECKS = [...TLS_CHECKS, 'perimeter_web'] as const;
 
 const REFS = {
   mozilla: 'https://wiki.mozilla.org/Security/Server_Side_TLS',
@@ -174,6 +176,7 @@ export const tls001: Rule = {
   ...baseRule,
   id: 'TLS-001',
   subjects: ['domain', 'perimeter'],
+  requiresChecks: TLS_AND_PERIMETER_CHECKS,
   title: 'Expired or not-yet-valid TLS certificate',
   defaultSeverity: 'high',
   defaultConfidence: 'high',
@@ -320,6 +323,7 @@ export const tls003: Rule = {
   ...baseRule,
   id: 'TLS-003',
   subjects: ['domain', 'perimeter'],
+  requiresChecks: TLS_AND_PERIMETER_CHECKS,
   title: 'Certificate expiry within 14 days',
   defaultSeverity: 'medium',
   defaultConfidence: 'high',
@@ -385,6 +389,7 @@ export const tls004: Rule = {
   ...baseRule,
   id: 'TLS-004',
   subjects: ['domain', 'perimeter'],
+  requiresChecks: TLS_AND_PERIMETER_CHECKS,
   title: 'Weak or unsupported TLS configuration',
   defaultSeverity: 'medium',
   defaultConfidence: 'medium',

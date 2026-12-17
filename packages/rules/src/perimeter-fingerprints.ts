@@ -4,8 +4,9 @@
  * GET, the certificate issuer of a no-SNI TLS handshake, and Nmap's service product.
  *
  * Deterministic and conservative: patterns name a vendor or product explicitly, never a generic
- * word ("Login", "VPN"). Management entries exclude VPN-portal wording so a vendor's VPN portal
- * title is not scored as its management UI. Order matters only for ties (see `matchManagement`).
+ * word ("Login", "VPN"). Management titles exclude VPN-portal wording so a vendor's VPN portal
+ * title never matches its management entry; the title decides the kind and vendor-wide signals add
+ * confidence (see `matchManagementSignals`).
  */
 
 export interface ManagementFingerprint {
@@ -30,6 +31,24 @@ export interface ManagementEvidence {
 const VPN_WORDS = String.raw`(?!.*(?:SSL[- ]?VPN|Virtual Office|User Portal|Mobile Access|GlobalProtect|AnyConnect))`;
 const mgmt = (vendor: string) => new RegExp(`^${VPN_WORDS}.*(?:${vendor})`, 'i');
 
+/**
+ * Vendor-wide signals (certificate issuer, Server header, Nmap product) shared by a vendor's
+ * management and VPN entries: they confirm the vendor, not which interface it is. The HTML title is
+ * the discriminating signal (see `matchManagementSignals`).
+ */
+const FORTINET = {
+  certIssuer: /\bFortinet\b|\bFortiGate\b/i,
+  nmapProduct: /\bForti(?:Gate|net|OS)\b/i,
+};
+const PALO_ALTO = { certIssuer: /\bPalo Alto Networks\b/i };
+const SONICWALL = {
+  server: /\bSonicWALL\b/i,
+  certIssuer: /\bSonicWall\b/i,
+  nmapProduct: /\bSonicWall\b/i,
+};
+const CHECK_POINT = { server: /\bCPWS\b|\bCheck Point\b/i, nmapProduct: /\bCheck Point\b/i };
+const SOPHOS = { certIssuer: /\bSophos\b/i, nmapProduct: /\bSophos\b/i };
+
 export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
   {
     key: 'fortigate_admin',
@@ -37,8 +56,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'management',
     match: {
       title: mgmt(String.raw`\bFortiGate\b`),
-      certIssuer: /\bFortinet\b|\bFortiGate\b/i,
-      nmapProduct: /\bForti(?:Gate|net|OS)\b/i,
+      ...FORTINET,
     },
   },
   {
@@ -47,7 +65,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'vpn',
     match: {
       title: /\bForti\w*\b.*\bSSL[- ]?VPN\b|\bSSL[- ]?VPN\b.*\bForti\w*\b/i,
-      certIssuer: /\bFortinet\b|\bFortiGate\b/i,
+      ...FORTINET,
     },
   },
   {
@@ -56,7 +74,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'management',
     match: {
       title: mgmt(String.raw`\bPAN-OS\b|\bPalo Alto Networks\b`),
-      certIssuer: /\bPalo Alto Networks\b/i,
+      ...PALO_ALTO,
       nmapProduct: /\bPAN-OS\b|\bPalo Alto\b(?!.*GlobalProtect)/i,
     },
   },
@@ -66,6 +84,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'vpn',
     match: {
       title: /\bGlobalProtect\b/i,
+      ...PALO_ALTO,
       nmapProduct: /\bGlobalProtect\b/i,
     },
   },
@@ -85,9 +104,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'management',
     match: {
       title: mgmt(String.raw`\bSonicWall\b`),
-      server: /\bSonicWALL\b/i,
-      certIssuer: /\bSonicWall\b/i,
-      nmapProduct: /\bSonicWall\b/i,
+      ...SONICWALL,
     },
   },
   {
@@ -97,6 +114,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     match: {
       title:
         /\bSonicWall\b.*\b(?:SSL[- ]?VPN|Virtual Office)\b|\b(?:SSL[- ]?VPN|Virtual Office)\b.*\bSonicWall\b/i,
+      ...SONICWALL,
     },
   },
   {
@@ -105,8 +123,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'management',
     match: {
       title: mgmt(String.raw`\bGaia\b|\bCheck Point\b`),
-      server: /\bCPWS\b|\bCheck Point\b/i,
-      nmapProduct: /\bCheck Point\b/i,
+      ...CHECK_POINT,
     },
   },
   {
@@ -116,6 +133,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     match: {
       title:
         /\bCheck Point\b.*\b(?:SSL[- ]?VPN|Mobile Access)\b|\bSSL Network Extender\b|\bMobile Access Portal\b/i,
+      ...CHECK_POINT,
     },
   },
   {
@@ -124,8 +142,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     kind: 'management',
     match: {
       title: mgmt(String.raw`\bSophos\b`),
-      certIssuer: /\bSophos\b/i,
-      nmapProduct: /\bSophos\b/i,
+      ...SOPHOS,
     },
   },
   {
@@ -135,6 +152,7 @@ export const MANAGEMENT_FINGERPRINTS: readonly ManagementFingerprint[] = [
     match: {
       title:
         /\bSophos\b.*\b(?:User Portal|SSL[- ]?VPN)\b|\b(?:User Portal|SSL[- ]?VPN)\b.*\bSophos\b/i,
+      ...SOPHOS,
     },
   },
   {
@@ -167,22 +185,35 @@ export interface ManagementMatch {
 
 const FIELDS = ['title', 'server', 'certIssuer', 'nmapProduct'] as const;
 
+function signalsOf(
+  fingerprint: ManagementFingerprint,
+  evidence: ManagementEvidence,
+): (keyof ManagementEvidence)[] {
+  return FIELDS.filter((field) => {
+    const value = evidence[field];
+    const re = fingerprint.match[field];
+    return typeof value === 'string' && value.length > 0 && re !== undefined && re.test(value);
+  });
+}
+
 /**
- * The fingerprint with the most matching signals; ties go to the earlier entry (management before
- * VPN for the same vendor: with only a shared vendor signal such as the certificate issuer, the
- * higher-risk reading is reported). Null when nothing matches.
+ * The matching fingerprint and its signals, or null.
+ *
+ * The HTML title decides which interface it is: when the title matches any entry, only
+ * title-matching entries are candidates, and the vendor-wide signals (certificate issuer, Server
+ * header, Nmap product) only add confidence to the entry the title picked. Without a title match,
+ * the vendor-wide signals choose among all entries; ties go to the earlier entry, i.e. management
+ * before VPN for the same vendor (the higher-risk reading when the interface cannot be told apart).
  */
 export function matchManagementSignals(evidence: ManagementEvidence): ManagementMatch | null {
+  const scored = MANAGEMENT_FINGERPRINTS.map((fingerprint) => ({
+    fingerprint,
+    signals: signalsOf(fingerprint, evidence),
+  })).filter((m) => m.signals.length > 0);
+  const titled = scored.filter((m) => m.signals.includes('title'));
   let best: ManagementMatch | null = null;
-  for (const fingerprint of MANAGEMENT_FINGERPRINTS) {
-    const signals = FIELDS.filter((field) => {
-      const value = evidence[field];
-      const re = fingerprint.match[field];
-      return typeof value === 'string' && value.length > 0 && re !== undefined && re.test(value);
-    });
-    if (signals.length > 0 && (!best || signals.length > best.signals.length)) {
-      best = { fingerprint, signals };
-    }
+  for (const m of titled.length > 0 ? titled : scored) {
+    if (!best || m.signals.length > best.signals.length) best = m;
   }
   return best;
 }

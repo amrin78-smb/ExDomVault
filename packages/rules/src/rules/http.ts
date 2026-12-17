@@ -436,7 +436,7 @@ export const http005: Rule = {
   category: 'http',
   title: 'Software version disclosed in HTTP headers',
   requires: ['http'],
-  requiresChecks: ['http_headers'],
+  requiresChecks: ['http_headers', 'perimeter_web'],
   defaultSeverity: 'informational',
   defaultConfidence: 'high',
   evidenceRequirements:

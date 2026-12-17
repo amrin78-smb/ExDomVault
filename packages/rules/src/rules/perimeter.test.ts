@@ -12,7 +12,7 @@ import {
   tls,
 } from '../fixtures/builders.ts';
 import { IP4, openPort, portState } from '../fixtures/exposure-fixtures.ts';
-import { matchManagement } from '../perimeter-fingerprints.ts';
+import { matchManagement, matchManagementSignals } from '../perimeter-fingerprints.ts';
 import { DEFAULT_ADMINISTRATIVE_SERVICES } from '../policy.ts';
 import { RULES, ruleById } from '../registry.ts';
 import type {
@@ -123,14 +123,28 @@ describe('EXP-001 v2 on perimeter targets', () => {
     expect(out.findings).toEqual([]);
   });
 
-  it('a previous sweep that was not reliable is no baseline', () => {
+  it('an all-filtered previous sweep after earlier open ports is no baseline (maybe blocked)', () => {
     const out = exp001.evaluate(
       pinput(
-        { ports: [openPort(IP4, 443), openPort(IP4, 8443)], portSweeps: [sweep({ open: 2 })] },
-        { portSweeps: prevSweep({ open: 0, closed: 0, filtered: 65535 }) },
+        {
+          ports: [openPort(IP4, 443), openPort(IP4, 8443)],
+          portSweeps: [sweep({ open: 2, closed: 5 })],
+        },
+        { ports: prevOpen(22), portSweeps: prevSweep({ open: 0, closed: 0, filtered: 65535 }) },
       ),
     );
     expect(out.findings).toEqual([]);
+  });
+
+  it('an all-filtered previous sweep of an unused address is a baseline: a new service is raised', () => {
+    const out = exp001.evaluate(
+      pinput(
+        { ports: [openPort(IP4, 33890)], portSweeps: [sweep({ open: 1 })] },
+        { portSweeps: prevSweep({ open: 0, closed: 0, filtered: 65535 }) },
+      ),
+    );
+    expect(out.findings.map((f) => f.component)).toEqual(['203.0.113.10:33890']);
+    expect(out.findings[0]).toMatchObject({ evidence: { previousState: 'absent' } });
   });
 
   it('a previously open port absent from a reliable sweep is checked (resolvable)', () => {
@@ -211,6 +225,38 @@ describe('EXP-002 v2', () => {
       }),
     );
     expect(out.findings).toEqual([]);
+  });
+
+  it.each(['tcpwrapped', 'unknown', 'ms-wbt-server?', ''])(
+    'an inconclusive probe (%j) on a non-standard RDP port neither raises nor resolves',
+    (service) => {
+      const out = exp002.evaluate(
+        pinput(
+          {
+            ports: [openPort(IP4, 33890, service, { serviceMethod: 'probed' })],
+            portSweeps: [sweep({ open: 1 })],
+          },
+          { ports: prevOpen(33890), portSweeps: prevSweep({ open: 1 }) },
+        ),
+      );
+      expect(out.checked).toEqual([]);
+    },
+  );
+
+  it('a positively identified non-policy service on the port is checked', () => {
+    const out = exp002.evaluate(
+      pinput(
+        {
+          ports: [openPort(IP4, 33890, 'http', { serviceMethod: 'probed', product: 'nginx' })],
+          portSweeps: [sweep({ open: 1 })],
+        },
+        { ports: prevOpen(33890), portSweeps: prevSweep({ open: 1 }) },
+      ),
+    );
+    expect(out).toEqual({
+      findings: [],
+      checked: [{ hostname: IP4, component: '203.0.113.10:33890' }],
+    });
   });
 
   it('WinRM (5985) open is high', () => {
@@ -358,6 +404,30 @@ describe('perimeter fingerprints', () => {
     expect(matchManagement(evidence)?.key).toBe(key);
   });
 
+  it.each([
+    [
+      { title: 'SonicWall - Virtual Office', server: 'SonicWALL', certIssuer: 'SonicWall Inc' },
+      'sonicwall_sslvpn',
+      3,
+    ],
+    [{ title: 'Check Point Mobile Access Portal', server: 'CPWS' }, 'checkpoint_sslvpn', 2],
+    [
+      { title: 'GlobalProtect Portal', certIssuer: 'Palo Alto Networks' },
+      'paloalto_globalprotect',
+      2,
+    ],
+  ])('the title decides the kind; vendor signals add confidence: %o', (evidence, key, n) => {
+    const m = matchManagementSignals(evidence);
+    expect(m?.fingerprint.key).toBe(key);
+    expect(m?.fingerprint.kind).toBe('vpn');
+    expect(m?.signals).toHaveLength(n);
+  });
+
+  it('without a title match, vendor-only signals report management', () => {
+    expect(matchManagement({ certIssuer: 'O=Fortinet' })?.key).toBe('fortigate_admin');
+    expect(matchManagement({ title: 'Welcome', server: 'SonicWALL' })?.kind).toBe('management');
+  });
+
   it('ordinary pages do not match', () => {
     expect(matchManagement({ title: 'Welcome to nginx!', server: 'nginx' })).toBeNull();
     expect(matchManagement({})).toBeNull();
@@ -391,6 +461,30 @@ describe('PERIM-001 firewall/VPN management interface', () => {
       }),
     );
     expect(out.findings[0]).toMatchObject({ severity: 'high', confidence: 'high' });
+  });
+
+  it('VPN portals with vendor-wide signals stay vpn/medium', () => {
+    const sonic = perim001.evaluate(
+      pinput({
+        http: [webAt(443, { title: 'SonicWall - Virtual Office', server: 'SonicWALL' })],
+        tls: [certAt(443, 'CN=SonicWall Inc')],
+      }),
+    );
+    expect(sonic.findings[0]).toMatchObject({ severity: 'medium', confidence: 'high' });
+    const cp = perim001.evaluate(
+      pinput({ http: [webAt(443, { title: 'Check Point Mobile Access Portal', server: 'CPWS' })] }),
+    );
+    expect(cp.findings[0]).toMatchObject({ severity: 'medium', evidence: { kind: 'vpn' } });
+    const gp = perim001.evaluate(
+      pinput({
+        http: [webAt(443, { title: 'GlobalProtect Portal' })],
+        tls: [certAt(443, 'O=Palo Alto Networks')],
+      }),
+    );
+    expect(gp.findings[0]).toMatchObject({
+      severity: 'medium',
+      evidence: { fingerprint: 'paloalto_globalprotect' },
+    });
   });
 
   it('GlobalProtect portal → medium', () => {
@@ -539,6 +633,45 @@ describe('perimeter rules through the evaluator', () => {
     for (const id of ['SOFT-001', 'SOFT-002', 'HTTP-005', 'TLS-001', 'TLS-003', 'TLS-004']) {
       expect(ruleById(id)?.subjects).toEqual(['domain', 'perimeter']);
     }
+  });
+});
+
+describe('HTTP/TLS rules on perimeter jobs', () => {
+  const PERIMETER_CHECKS = ['tcp_ports', 'service_identification', 'perimeter_web'];
+
+  it('HTTP-005, TLS-001, TLS-003 and TLS-004 run with the perimeter profile checks', () => {
+    const i = pinput({
+      ports: [openPort(IP4, 443)],
+      portSweeps: [sweep({ open: 1 })],
+      http: [webAt(443, { server: 'Apache/2.4.49 (Unix)' })],
+      tls: [
+        tls({
+          hostname: IP4,
+          ipAddress: IP4,
+          port: 443,
+          notBefore: '2025-01-01T00:00:00.000Z',
+          notAfter: '2026-01-01T00:00:00.000Z',
+          protocolVersion: 'TLSv1',
+          hostnameMatches: null,
+          subjectAltNames: [],
+        }),
+      ],
+    });
+    i.context.checks = PERIMETER_CHECKS;
+    const ids = ['HTTP-005', 'TLS-001', 'TLS-003', 'TLS-004'];
+    const res = evaluate(
+      i,
+      ids.map((id) => ruleById(id)!),
+    );
+    expect(res.skipped).toEqual([]);
+    expect(res.errors).toEqual([]);
+    const raised = new Set(res.upserts.map((u) => u.ruleId));
+    expect(raised).toEqual(new Set(['HTTP-005', 'TLS-001', 'TLS-004']));
+    const expired = res.upserts.find((u) => u.ruleId === 'TLS-001')!;
+    expect(expired.hostname).toBe(IP4);
+    expect(expired.fingerprint.startsWith(`TLS-001|${PERIMETER_TARGET_ID}|${IP4}|`)).toBe(true);
+    // TLS-003 ran (not skipped) and checked the expired certificate without raising.
+    expect(res.resolutions.some((r) => r.ruleId === 'TLS-003')).toBe(true);
   });
 });
 

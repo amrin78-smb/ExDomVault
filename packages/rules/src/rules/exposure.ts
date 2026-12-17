@@ -148,15 +148,19 @@ export function sweptAbsent(input: EvaluationInput): CheckedComponent[] {
 }
 
 /**
- * A successful earlier sweep that can serve as a baseline: not a suspected SYN proxy, and at least
- * one port answered open or closed (an all-filtered sweep cannot tell "nothing there" from
- * "blocked"). Returns the covered ranges per address.
+ * A successful earlier sweep that can serve as a baseline: not a suspected SYN proxy, and either at
+ * least one port answered open or closed, or nothing answered on an address that had no earlier open
+ * port (an unused address behind a drop-all firewall — mirrors `unreliableAddresses`). An
+ * all-filtered sweep of an address that had open ports before may have been blocked: no baseline.
+ * Returns the covered ranges per address.
  */
 function sweepBaselines(input: EvaluationInput): Map<string, PortSweepObservation[]> {
+  const prevOpen = openByIp(input.previous.ports);
   const out = new Map<string, PortSweepObservation[]>();
   for (const s of successful(input.previous.portSweeps)) {
-    if (s.synProxySuspected || s.open + s.closed === 0) continue;
     const ip = normalizeIp(s.ipAddress);
+    if (s.synProxySuspected) continue;
+    if (s.open + s.closed === 0 && (prevOpen.get(ip)?.size ?? 0) > 0) continue;
     let list = out.get(ip);
     if (!list) out.set(ip, (list = []));
     list.push(s);
@@ -214,7 +218,7 @@ export const exp001: Rule = {
   evidenceRequirements:
     'Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep.',
   detection:
-    'A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port and at least one port answered open or closed (no SYN proxy suspected); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.',
+    'A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port, no SYN proxy was suspected, and either at least one port answered open or closed or the address had no earlier open port (an unused address behind a drop-all firewall); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.',
   resolution:
     'A successful observation shows the address+port closed or filtered. Perimeter targets: also a reliable full sweep that covered the port and did not find it open. While the port stays open the finding stays active (it records the change until reviewed).',
   manualResolution: true,
@@ -341,6 +345,21 @@ export function serviceConfidence(o: PortObservation, admin: AdministrativeServi
   return seen.some((s) => aliases.some((a) => s.includes(a))) ? 'high' : 'medium';
 }
 
+/** Nmap names that do not identify a service (wrapped/unrecognised). */
+const NON_IDENTIFYING_SERVICES = new Set(['tcpwrapped', 'unknown']);
+
+/**
+ * True when Nmap's probe positively identified a specific service: probed, a name that is not
+ * `tcpwrapped`/`unknown`/empty, and not an uncertain match (trailing `?`).
+ */
+function positivelyIdentified(o: PortObservation): boolean {
+  if (evidenceString(o, 'serviceMethod') !== 'probed') return false;
+  const raw = o.service?.trim() ?? '';
+  if (raw === '' || raw.endsWith('?')) return false;
+  const name = serviceName(o);
+  return name !== null && !NON_IDENTIFYING_SERVICES.has(name);
+}
+
 /** Nmap service name without the `ssl/` tunnel prefix or the trailing `?` of an uncertain match. */
 function serviceName(o: PortObservation): string | null {
   const name = o.service
@@ -398,7 +417,7 @@ export const exp002: Rule = {
   detection:
     "An open port matches an entry of the exposure policy (`administrativeServices`: port → service, severity), either by its port number or — when Nmap's probe identified the service — by the identified Nmap service name on any port (e.g. `ms-wbt-server` on 33890 is Remote Desktop). Severity is the policy entry's severity. Confidence high when Nmap's probe identified the matching service, medium when only the port number matches. Accepted exceptions are handled as accepted risk on the finding. On perimeter targets, addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.",
   resolution:
-    'A successful observation shows the address+port closed or filtered, or Nmap identifies a service on it that is not in the policy (non-policy port numbers only). Perimeter targets: also a reliable full sweep that covered the port and did not find it open.',
+    'A successful observation shows the address+port closed or filtered, or the Nmap probe positively identifies a service on it that is not in the policy (non-policy port numbers only; `tcpwrapped`, `unknown` and uncertain `name?` results are inconclusive). Perimeter targets: also a reliable full sweep that covered the port and did not find it open.',
   evaluate(input) {
     const { context } = input;
     const unreliable = context.perimeter ? unreliableAddresses(input) : new Set<string>();
@@ -416,8 +435,9 @@ export const exp002: Rule = {
       if (o.state !== 'open') continue;
       const match = adminMatch(o, context.administrativeServices);
       if (!match) {
-        // Open, identified by a probe, and not a policy service: the condition is absent.
-        if (evidenceString(o, 'serviceMethod') === 'probed' && serviceName(o)) {
+        // Open and positively identified as a non-policy service: the condition is absent. An
+        // inconclusive probe (tcpwrapped, unknown, `name?`) is no evidence either way.
+        if (positivelyIdentified(o)) {
           out.checked.push({ hostname, component: portComponent(ip, o.port) });
         }
         continue;

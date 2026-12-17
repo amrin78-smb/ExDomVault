@@ -638,7 +638,7 @@ References:
 
 **Evidence required.** Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep.
 
-**Detection.** A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port and at least one port answered open or closed (no SYN proxy suspected); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.
+**Detection.** A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port, no SYN proxy was suspected, and either at least one port answered open or closed or the address had no earlier open port (an unused address behind a drop-all firewall); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.
 
 **Resolution.** A successful observation shows the address+port closed or filtered. Perimeter targets: also a reliable full sweep that covered the port and did not find it open. While the port stays open the finding stays active (it records the change until reviewed). A user with `findings:triage` can also resolve it manually after review.
 
@@ -674,7 +674,7 @@ References:
 
 **Detection.** An open port matches an entry of the exposure policy (`administrativeServices`: port → service, severity), either by its port number or — when Nmap's probe identified the service — by the identified Nmap service name on any port (e.g. `ms-wbt-server` on 33890 is Remote Desktop). Severity is the policy entry's severity. Confidence high when Nmap's probe identified the matching service, medium when only the port number matches. Accepted exceptions are handled as accepted risk on the finding. On perimeter targets, addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.
 
-**Resolution.** A successful observation shows the address+port closed or filtered, or Nmap identifies a service on it that is not in the policy (non-policy port numbers only). Perimeter targets: also a reliable full sweep that covered the port and did not find it open.
+**Resolution.** A successful observation shows the address+port closed or filtered, or the Nmap probe positively identifies a service on it that is not in the policy (non-policy port numbers only; `tcpwrapped`, `unknown` and uncertain `name?` results are inconclusive). Perimeter targets: also a reliable full sweep that covered the port and did not find it open.
 
 **Sample advisory** (for `example.com`): _Remove public access to administrative service_
 
@@ -830,15 +830,15 @@ References:
 
 ### HTTP-005 — Software version disclosed in HTTP headers
 
-| Field                      | Value                 |
-| -------------------------- | --------------------- |
-| Version                    | 1                     |
-| Category                   | `http`                |
-| Applies to                 | `domain`, `perimeter` |
-| Default severity           | informational         |
-| Default confidence         | high                  |
-| Observation kinds required | `http`                |
-| Profile checks (any of)    | `http_headers`        |
+| Field                      | Value                           |
+| -------------------------- | ------------------------------- |
+| Version                    | 1                               |
+| Category                   | `http`                          |
+| Applies to                 | `domain`, `perimeter`           |
+| Default severity           | informational                   |
+| Default confidence         | high                            |
+| Observation kinds required | `http`                          |
+| Profile checks (any of)    | `http_headers`, `perimeter_web` |
 
 **Evidence required.** An http observation with a response and evidence.server / evidence.xPoweredBy captured (profile runs `http_headers`). Raised from `success` or `partial` (the header came from a real response); resolved only from `success`.
 
@@ -1108,15 +1108,15 @@ References:
 
 ### TLS-001 — Expired or not-yet-valid TLS certificate
 
-| Field                      | Value                                  |
-| -------------------------- | -------------------------------------- |
-| Version                    | 1                                      |
-| Category                   | `tls`                                  |
-| Applies to                 | `domain`, `perimeter`                  |
-| Default severity           | high                                   |
-| Default confidence         | high                                   |
-| Observation kinds required | `tls`                                  |
-| Profile checks (any of)    | `tls_certificate`, `tls_configuration` |
+| Field                      | Value                                                   |
+| -------------------------- | ------------------------------------------------------- |
+| Version                    | 1                                                       |
+| Category                   | `tls`                                                   |
+| Applies to                 | `domain`, `perimeter`                                   |
+| Default severity           | high                                                    |
+| Default confidence         | high                                                    |
+| Observation kinds required | `tls`                                                   |
+| Profile checks (any of)    | `tls_certificate`, `tls_configuration`, `perimeter_web` |
 
 **Evidence required.** Successful `tls` observations (certificate read and parsed) for the hostname and port, with notBefore/notAfter.
 
@@ -1175,15 +1175,15 @@ References:
 
 ### TLS-003 — Certificate expiry within 14 days
 
-| Field                      | Value                                  |
-| -------------------------- | -------------------------------------- |
-| Version                    | 1                                      |
-| Category                   | `tls`                                  |
-| Applies to                 | `domain`, `perimeter`                  |
-| Default severity           | medium                                 |
-| Default confidence         | high                                   |
-| Observation kinds required | `tls`                                  |
-| Profile checks (any of)    | `tls_certificate`, `tls_configuration` |
+| Field                      | Value                                                   |
+| -------------------------- | ------------------------------------------------------- |
+| Version                    | 1                                                       |
+| Category                   | `tls`                                                   |
+| Applies to                 | `domain`, `perimeter`                                   |
+| Default severity           | medium                                                  |
+| Default confidence         | high                                                    |
+| Observation kinds required | `tls`                                                   |
+| Profile checks (any of)    | `tls_certificate`, `tls_configuration`, `perimeter_web` |
 
 **Evidence required.** Successful `tls` observations with notAfter.
 
@@ -1208,15 +1208,15 @@ References:
 
 ### TLS-004 — Weak or unsupported TLS configuration
 
-| Field                      | Value                                  |
-| -------------------------- | -------------------------------------- |
-| Version                    | 1                                      |
-| Category                   | `tls`                                  |
-| Applies to                 | `domain`, `perimeter`                  |
-| Default severity           | medium                                 |
-| Default confidence         | medium                                 |
-| Observation kinds required | `tls`                                  |
-| Profile checks (any of)    | `tls_certificate`, `tls_configuration` |
+| Field                      | Value                                                   |
+| -------------------------- | ------------------------------------------------------- |
+| Version                    | 1                                                       |
+| Category                   | `tls`                                                   |
+| Applies to                 | `domain`, `perimeter`                                   |
+| Default severity           | medium                                                  |
+| Default confidence         | medium                                                  |
+| Observation kinds required | `tls`                                                   |
+| Profile checks (any of)    | `tls_certificate`, `tls_configuration`, `perimeter_web` |
 
 **Evidence required.** Successful `tls` observations with protocolVersion (the version negotiated by the worker). Per-version enumeration (`tls_configuration`) is not implemented by the worker yet.
 

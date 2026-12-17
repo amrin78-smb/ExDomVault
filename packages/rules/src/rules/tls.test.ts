@@ -260,7 +260,12 @@ describe('TLS rules metadata', () => {
   it('declare the contract fields and references', () => {
     for (const r of tlsRules) {
       expect(r).toMatchObject({ version: 1, category: 'tls', requires: ['tls'] });
-      expect(r.requiresChecks).toEqual(['tls_certificate', 'tls_configuration']);
+      // TLS-001/003/004 also run on perimeter jobs (no-SNI handshakes of `perimeter_web`).
+      expect(r.requiresChecks).toEqual(
+        r.subjects?.includes('perimeter')
+          ? ['tls_certificate', 'tls_configuration', 'perimeter_web']
+          : ['tls_certificate', 'tls_configuration'],
+      );
       expect(r.detection.length).toBeGreaterThan(20);
       expect(r.resolution.length).toBeGreaterThan(20);
     }
