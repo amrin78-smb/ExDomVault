@@ -431,6 +431,7 @@ function headerField(o: HttpObservation, key: 'server' | 'xPoweredBy'): string |
 
 export const http005: Rule = {
   id: 'HTTP-005',
+  subjects: ['domain', 'perimeter'],
   version: 1,
   category: 'http',
   title: 'Software version disclosed in HTTP headers',

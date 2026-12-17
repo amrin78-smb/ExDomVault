@@ -25,6 +25,8 @@ export const DEFAULT_ADMINISTRATIVE_SERVICES: readonly AdministrativeService[] =
   { port: 5601, service: 'Kibana', severity: 'medium' },
   { port: 5900, service: 'VNC', severity: 'high' },
   { port: 5984, service: 'CouchDB', severity: 'high' },
+  { port: 5985, service: 'WinRM (HTTP)', severity: 'high' },
+  { port: 5986, service: 'WinRM (HTTPS)', severity: 'high' },
   { port: 6379, service: 'Redis', severity: 'high' },
   { port: 6443, service: 'Kubernetes API', severity: 'high' },
   { port: 9200, service: 'Elasticsearch', severity: 'high' },

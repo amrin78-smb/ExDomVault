@@ -173,6 +173,7 @@ const baseRule = {
 export const tls001: Rule = {
   ...baseRule,
   id: 'TLS-001',
+  subjects: ['domain', 'perimeter'],
   title: 'Expired or not-yet-valid TLS certificate',
   defaultSeverity: 'high',
   defaultConfidence: 'high',
@@ -318,6 +319,7 @@ export const tls002: Rule = {
 export const tls003: Rule = {
   ...baseRule,
   id: 'TLS-003',
+  subjects: ['domain', 'perimeter'],
   title: 'Certificate expiry within 14 days',
   defaultSeverity: 'medium',
   defaultConfidence: 'high',
@@ -382,6 +384,7 @@ const STRONG_PROTOCOLS = new Set(['TLSv1.2', 'TLSv1.3']);
 export const tls004: Rule = {
   ...baseRule,
   id: 'TLS-004',
+  subjects: ['domain', 'perimeter'],
   title: 'Weak or unsupported TLS configuration',
   defaultSeverity: 'medium',
   defaultConfidence: 'medium',

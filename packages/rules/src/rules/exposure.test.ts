@@ -133,10 +133,27 @@ describe('EXP-002 public administrative service', () => {
     expect(run(exp002, [openPort(IP4, 2375)]).findings[0]?.severity).toBe('critical');
   });
 
-  it('ignores ports not in the policy', () => {
+  it('raises nothing for ports not in the policy; any closed port is checked (v2)', () => {
+    // v2 can raise on a non-default port (identified service), so a closed/filtered port of any
+    // number is evidence of absence for that component.
     expect(run(exp002, [openPort(IP4, 443, 'https'), portState(IP4, 80, 'closed')])).toEqual({
       findings: [],
-      checked: [],
+      checked: [{ hostname: FQDN, component: '203.0.113.10:80' }],
+    });
+  });
+
+  it('an open non-policy port probed as another service is checked (identified, not admin)', () => {
+    expect(
+      run(exp002, [openPort(IP4, 8080, 'http', { serviceMethod: 'probed', product: 'nginx' })]),
+    ).toEqual({ findings: [], checked: [{ hostname: FQDN, component: '203.0.113.10:8080' }] });
+  });
+
+  it('prefers the port entry when the probed service matches it (Docker TLS on 2376)', () => {
+    const out = run(exp002, [openPort(IP4, 2376, 'docker', { serviceMethod: 'probed' })]);
+    expect(out.findings[0]).toMatchObject({
+      severity: 'high',
+      confidence: 'high',
+      evidence: { matchedBy: 'port', policy: { port: 2376 } },
     });
   });
 
@@ -192,9 +209,10 @@ describe('exposure rules metadata and advisories', () => {
   it('declare contract fields', () => {
     for (const r of exposureRules) {
       expect(r).toMatchObject({
-        version: 1,
+        version: 2,
+        subjects: ['domain', 'perimeter'],
         category: 'exposure',
-        requires: ['port'],
+        requires: [],
         requiresChecks: ['tcp_ports'],
       });
     }
@@ -239,11 +257,17 @@ describe('exposure rules through the evaluator', () => {
     ]);
   });
 
-  it('skips both rules without a successful port observation', () => {
+  it('neither raises nor resolves without a successful port observation', () => {
+    // v2: `requires: []` (a perimeter sweep with no open port is evidence too), so the rules run,
+    // but failed observations produce nothing.
     const res = evaluate(
-      input({ ports: [portState(IP4, 22, 'open', 'error')] }, {}, { checks: ['tcp_ports'] }),
+      input(
+        { ports: [portState(IP4, 22, 'open', 'error')] },
+        { ports: baseline([portState(IP4, 22, 'closed')]) },
+        { checks: ['tcp_ports'] },
+      ),
       exposureRules,
     );
-    expect(res).toMatchObject({ upserts: [], resolutions: [], skipped: ['EXP-001', 'EXP-002'] });
+    expect(res).toMatchObject({ upserts: [], resolutions: [], errors: [] });
   });
 });

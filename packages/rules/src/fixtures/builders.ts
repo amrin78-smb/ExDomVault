@@ -14,6 +14,7 @@ import {
   type HttpObservation,
   type ObservationSet,
   type PortObservation,
+  type PortSweepObservation,
   type RegistrationObservation,
   type TlsObservation,
 } from '../types.ts';
@@ -152,6 +153,57 @@ export function port(
     service: 'https',
     ...fields,
   };
+}
+
+/** A perimeter full-sweep summary for one address (only open ports are uploaded as `port`). */
+export function portSweep(
+  fields: Partial<Omit<PortSweepObservation, keyof ReturnType<typeof base>>> = {},
+  opts: BaseOptions = {},
+): PortSweepObservation {
+  return {
+    ...base(opts),
+    ipAddress: '203.0.113.10',
+    portFrom: 1,
+    portTo: 65535,
+    open: 1,
+    closed: 0,
+    filtered: 65534,
+    synProxySuspected: false,
+    ...fields,
+  };
+}
+
+export const PERIMETER_TARGET_ID = 'perimeter-target-1';
+export const PERIMETER_CIDR = '203.0.113.0/25';
+
+/**
+ * Context of a perimeter job: `domain` carries the target (id = target id, fqdn = CIDR) as the
+ * evaluation service sets it; `perimeter` lists the addresses and expected ports.
+ */
+export function perimeterContext(
+  opts: {
+    addresses?: readonly string[];
+    expectedPorts?: readonly string[];
+    cidr?: string;
+  } & Partial<Omit<EvaluationContext, 'perimeter'>> = {},
+): EvaluationContext {
+  const { addresses, expectedPorts, cidr, ...overrides } = opts;
+  return context({
+    domain: {
+      id: PERIMETER_TARGET_ID,
+      fqdn: cidr ?? PERIMETER_CIDR,
+      criticality: 'high',
+      verified: true,
+    },
+    checks: ['tcp_ports', 'service_identification', 'perimeter_web'],
+    perimeter: {
+      targetId: PERIMETER_TARGET_ID,
+      label: 'Edge firewall',
+      addresses: addresses ?? ['203.0.113.10'],
+      expectedPorts: expectedPorts ?? [],
+    },
+    ...overrides,
+  });
 }
 
 export function asset(

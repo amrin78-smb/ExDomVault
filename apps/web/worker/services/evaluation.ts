@@ -507,6 +507,8 @@ function toSet(rows: {
       hostname: r.hostname,
       source: r.source,
     })),
+    // Perimeter sweep summaries: not loaded yet (perimeter evaluation path, plan Task 7).
+    portSweeps: [],
     // Loaded separately for the current job only (LOOK-001 needs no previous state).
     lookalike: [],
   };

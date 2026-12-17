@@ -40,7 +40,10 @@ export interface EvaluationResult {
   upserts: FindingUpsert[];
   /** Components checked successfully where the condition is absent: resolve if an active finding exists. */
   resolutions: Resolution[];
-  /** Rules skipped for lack of successful evidence (neither raise nor resolve). */
+  /**
+   * Rules skipped (neither raise nor resolve): not applicable to the subject (domain/perimeter),
+   * profile did not run their checks, or no successful evidence.
+   */
   skipped: string[];
   /** Rules that threw; they produce nothing (fail safe). */
   errors: RuleError[];
@@ -52,6 +55,7 @@ const KIND_FIELD: Record<ObservationKind, keyof ObservationSet> = {
   tls: 'tls',
   http: 'http',
   port: 'ports',
+  port_sweep: 'portSweeps',
   discovery: 'discovery',
   lookalike: 'lookalike',
 };
@@ -69,8 +73,13 @@ function hasSuccessfulEvidence(set: ObservationSet, kind: ObservationKind): bool
 export function evaluate(input: EvaluationInput, rules: readonly Rule[]): EvaluationResult {
   const result: EvaluationResult = { upserts: [], resolutions: [], skipped: [], errors: [] };
   const { context } = input;
+  const subject = context.perimeter ? 'perimeter' : 'domain';
 
   for (const rule of rules) {
+    if (!(rule.subjects ?? ['domain']).includes(subject)) {
+      result.skipped.push(rule.id);
+      continue;
+    }
     const profileRuns = rule.requiresChecks.some((c) => context.checks.includes(c));
     const evidence = rule.requires.every((k) => hasSuccessfulEvidence(input.current, k));
     if (!profileRuns || !evidence) {

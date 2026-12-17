@@ -9,6 +9,8 @@ compromise. A rule runs only when the job profile includes one of its checks and
 successful observations of every kind it requires; failed, timed-out, partial or missing evidence
 neither raises nor resolves a finding. A finding resolves only when its rule evaluated the same
 component with successful evidence and the condition was absent.
+Each rule applies to domain jobs, perimeter (IP range) jobs or both ("Applies to"); for perimeter
+jobs the finding hostname is the IP address.
 
 ## Risk model v1
 
@@ -62,6 +64,8 @@ exposure rules). Exceptions are handled as accepted risk.
 | 5601  | Kibana               | medium   |
 | 5900  | VNC                  | high     |
 | 5984  | CouchDB              | high     |
+| 5985  | WinRM (HTTP)         | high     |
+| 5986  | WinRM (HTTPS)        | high     |
 | 6379  | Redis                | high     |
 | 6443  | Kubernetes API       | high     |
 | 9200  | Elasticsearch        | high     |
@@ -89,14 +93,16 @@ exposure rules). Exceptions are handled as accepted risk.
 | [EMAIL-003](#email-003--no-tls-reporting-tls-rpt-for-a-mail-domain)                         | 1       | email        | No TLS reporting (TLS-RPT) for a mail domain                       | informational    | high               |
 | [EMAIL-004](#email-004--no-dkim-key-found-at-common-selectors)                              | 1       | email        | No DKIM key found at common selectors                              | informational    | low                |
 | [EMAIL-005](#email-005--weak-or-revoked-dkim-key)                                           | 1       | email        | Weak or revoked DKIM key                                           | medium           | high               |
-| [EXP-001](#exp-001--newly-exposed-tcp-port)                                                 | 1       | exposure     | Newly exposed TCP port                                             | low              | high               |
-| [EXP-002](#exp-002--public-administrative-service-violating-the-exposure-policy)            | 1       | exposure     | Public administrative service violating the exposure policy        | high             | medium             |
+| [EXP-001](#exp-001--newly-exposed-tcp-port)                                                 | 2       | exposure     | Newly exposed TCP port                                             | low              | high               |
+| [EXP-002](#exp-002--public-administrative-service-violating-the-exposure-policy)            | 2       | exposure     | Public administrative service violating the exposure policy        | high             | medium             |
 | [HTTP-001](#http-001--website-served-without-https)                                         | 1       | http         | Website served without HTTPS                                       | medium           | high               |
 | [HTTP-002](#http-002--http-does-not-redirect-to-https)                                      | 1       | http         | HTTP does not redirect to HTTPS                                    | low              | high               |
 | [HTTP-003](#http-003--hsts-not-enabled)                                                     | 1       | http         | HSTS not enabled                                                   | low              | high               |
 | [HTTP-004](#http-004--recommended-security-headers-missing)                                 | 1       | http         | Recommended security headers missing                               | informational    | high               |
 | [HTTP-005](#http-005--software-version-disclosed-in-http-headers)                           | 1       | http         | Software version disclosed in HTTP headers                         | informational    | high               |
 | [LOOK-001](#look-001--lookalike-domain-registered)                                          | 1       | asset        | Lookalike domain registered                                        | medium           | medium             |
+| [PERIM-001](#perim-001--firewall-or-vpn-gateway-interface-reachable-from-the-internet)      | 1       | exposure     | Firewall or VPN gateway interface reachable from the internet      | high             | medium             |
+| [PERIM-002](#perim-002--perimeter-scan-possibly-blocked-or-distorted-by-the-firewall)       | 1       | exposure     | Perimeter scan possibly blocked or distorted by the firewall       | medium           | medium             |
 | [REG-001](#reg-001--domain-registration-expiry-within-30-days)                              | 1       | registration | Domain registration expiry within 30 days                          | high             | high               |
 | [REG-002](#reg-002--unexpected-registrar-or-nameserver-change)                              | 1       | registration | Unexpected registrar or nameserver change                          | medium           | medium             |
 | [SOFT-001](#soft-001--end-of-life-software-exposed)                                         | 1       | software     | End-of-life software exposed                                       | medium           | medium             |
@@ -113,6 +119,7 @@ exposure rules). Exceptions are handled as accepted risk.
 | -------------------------- | ------------- |
 | Version                    | 1             |
 | Category                   | `asset`       |
+| Applies to                 | `domain`      |
 | Default severity           | informational |
 | Default confidence         | medium        |
 | Observation kinds required | `discovery`   |
@@ -146,6 +153,7 @@ References:
 | -------------------------- | ----------- |
 | Version                    | 1           |
 | Category                   | `asset`     |
+| Applies to                 | `domain`    |
 | Default severity           | medium      |
 | Default confidence         | low         |
 | Observation kinds required | `discovery` |
@@ -174,14 +182,15 @@ References:
 
 ### DNS-001 — Unexpected authoritative DNS change
 
-| Field                      | Value  |
-| -------------------------- | ------ |
-| Version                    | 1      |
-| Category                   | `dns`  |
-| Default severity           | medium |
-| Default confidence         | high   |
-| Observation kinds required | `dns`  |
-| Profile checks (any of)    | `dns`  |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `dns`    |
+| Applies to                 | `domain` |
+| Default severity           | medium   |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful apex NS lookups in the current job and in the previous successful job (both non-empty); apex SOA lookups in both jobs are compared when available.
 
@@ -209,14 +218,15 @@ References:
 
 ### DNS-002 — Potential dangling CNAME requiring validation
 
-| Field                      | Value  |
-| -------------------------- | ------ |
-| Version                    | 1      |
-| Category                   | `dns`  |
-| Default severity           | medium |
-| Default confidence         | medium |
-| Observation kinds required | `dns`  |
-| Profile checks (any of)    | `dns`  |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `dns`    |
+| Applies to                 | `domain` |
+| Default severity           | medium   |
+| Default confidence         | medium   |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful CNAME lookup for the hostname and successful A and AAAA lookups for the same hostname (the resolver follows the CNAME chain, so they describe the final target). CNAME lookups of in-domain chain members are followed when present in the same job.
 
@@ -243,14 +253,15 @@ References:
 
 ### DNS-003 — Missing DMARC policy
 
-| Field                      | Value   |
-| -------------------------- | ------- |
-| Version                    | 1       |
-| Category                   | `email` |
-| Default severity           | medium  |
-| Default confidence         | high    |
-| Observation kinds required | `dns`   |
-| Profile checks (any of)    | `dns`   |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `email`  |
+| Applies to                 | `domain` |
+| Default severity           | medium   |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful TXT lookup at _dmarc.<apex> (NXDOMAIN/NODATA count as "no record"). The apex MX lookup, when successful, tailors the advice for domains that do not send or receive mail.
 
@@ -278,14 +289,15 @@ References:
 
 ### DNS-004 — Significant SPF configuration issue
 
-| Field                      | Value   |
-| -------------------------- | ------- |
-| Version                    | 1       |
-| Category                   | `email` |
-| Default severity           | medium  |
-| Default confidence         | high    |
-| Observation kinds required | `dns`   |
-| Profile checks (any of)    | `dns`   |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `email`  |
+| Applies to                 | `domain` |
+| Default severity           | medium   |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful apex TXT lookup. A missing SPF record is only reported when the apex MX lookup also succeeded and lists a mail exchanger.
 
@@ -311,14 +323,15 @@ References:
 
 ### DNS-005 — DNSSEC not enabled
 
-| Field                      | Value |
-| -------------------------- | ----- |
-| Version                    | 1     |
-| Category                   | `dns` |
-| Default severity           | low   |
-| Default confidence         | high  |
-| Observation kinds required | `dns` |
-| Profile checks (any of)    | `dns` |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `dns`    |
+| Applies to                 | `domain` |
+| Default severity           | low      |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful DS lookup for the apex (the DNSKEY lookup, when successful, distinguishes "unsigned" from "signed but no DS at the parent").
 
@@ -348,6 +361,7 @@ References:
 | -------------------------- | ------------- |
 | Version                    | 1             |
 | Category                   | `dns`         |
+| Applies to                 | `domain`      |
 | Default severity           | informational |
 | Default confidence         | high          |
 | Observation kinds required | `dns`         |
@@ -376,14 +390,15 @@ References:
 
 ### DNS-007 — Monitoring-only DMARC policy
 
-| Field                      | Value   |
-| -------------------------- | ------- |
-| Version                    | 1       |
-| Category                   | `email` |
-| Default severity           | low     |
-| Default confidence         | high    |
-| Observation kinds required | `dns`   |
-| Profile checks (any of)    | `dns`   |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `email`  |
+| Applies to                 | `domain` |
+| Default severity           | low      |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful TXT lookup at _dmarc.<apex>.
 
@@ -410,14 +425,15 @@ References:
 
 ### DNS-008 — Subdomain takeover risk confirmed by provider response
 
-| Field                      | Value |
-| -------------------------- | ----- |
-| Version                    | 1     |
-| Category                   | `dns` |
-| Default severity           | high  |
-| Default confidence         | high  |
-| Observation kinds required | `dns` |
-| Profile checks (any of)    | `dns` |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `dns`    |
+| Applies to                 | `domain` |
+| Default severity           | high     |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful CNAME lookup for the hostname. DNS evidence: successful A and AAAA lookups (the resolver follows the chain; the worker records the chain end as canonicalName, also for NXDOMAIN). HTTP evidence: an http_availability response for the hostname carrying evidence.takeoverSignature (matched by the worker on the body it already reads; no extra request). Fingerprints: packages/rules/src/takeover-fingerprints.ts, curated from can-i-take-over-xyz (Vulnerable / Edge case entries only).
 
@@ -445,14 +461,15 @@ References:
 
 ### EMAIL-001 — No MTA-STS policy for a mail domain
 
-| Field                      | Value   |
-| -------------------------- | ------- |
-| Version                    | 1       |
-| Category                   | `email` |
-| Default severity           | low     |
-| Default confidence         | high    |
-| Observation kinds required | `dns`   |
-| Profile checks (any of)    | `dns`   |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `email`  |
+| Applies to                 | `domain` |
+| Default severity           | low      |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful apex MX lookup listing a real exchanger and a successful TXT lookup at _mta-sts.<apex> (NXDOMAIN/NODATA count as "no record"). Only the DNS record is checked; the HTTPS policy file is never fetched.
 
@@ -479,14 +496,15 @@ References:
 
 ### EMAIL-002 — MTA-STS record malformed
 
-| Field                      | Value   |
-| -------------------------- | ------- |
-| Version                    | 1       |
-| Category                   | `email` |
-| Default severity           | low     |
-| Default confidence         | high    |
-| Observation kinds required | `dns`   |
-| Profile checks (any of)    | `dns`   |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `email`  |
+| Applies to                 | `domain` |
+| Default severity           | low      |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful apex MX lookup listing a real exchanger and a successful TXT lookup at _mta-sts.<apex>.
 
@@ -514,6 +532,7 @@ References:
 | -------------------------- | ------------- |
 | Version                    | 1             |
 | Category                   | `email`       |
+| Applies to                 | `domain`      |
 | Default severity           | informational |
 | Default confidence         | high          |
 | Observation kinds required | `dns`         |
@@ -545,6 +564,7 @@ References:
 | -------------------------- | ------------- |
 | Version                    | 1             |
 | Category                   | `email`       |
+| Applies to                 | `domain`      |
 | Default severity           | informational |
 | Default confidence         | low           |
 | Observation kinds required | `dns`         |
@@ -574,14 +594,15 @@ References:
 
 ### EMAIL-005 — Weak or revoked DKIM key
 
-| Field                      | Value   |
-| -------------------------- | ------- |
-| Version                    | 1       |
-| Category                   | `email` |
-| Default severity           | medium  |
-| Default confidence         | high    |
-| Observation kinds required | `dns`   |
-| Profile checks (any of)    | `dns`   |
+| Field                      | Value    |
+| -------------------------- | -------- |
+| Version                    | 1        |
+| Category                   | `email`  |
+| Applies to                 | `domain` |
+| Default severity           | medium   |
+| Default confidence         | high     |
+| Observation kinds required | `dns`    |
+| Profile checks (any of)    | `dns`    |
 
 **Evidence required.** Successful TXT lookup at <selector>._domainkey.<apex> for one of the common selectors the worker queries.
 
@@ -605,20 +626,21 @@ References:
 
 ### EXP-001 — Newly exposed TCP port
 
-| Field                      | Value       |
-| -------------------------- | ----------- |
-| Version                    | 1           |
-| Category                   | `exposure`  |
-| Default severity           | low         |
-| Default confidence         | high        |
-| Observation kinds required | `port`      |
-| Profile checks (any of)    | `tcp_ports` |
+| Field                      | Value                 |
+| -------------------------- | --------------------- |
+| Version                    | 2                     |
+| Category                   | `exposure`            |
+| Applies to                 | `domain`, `perimeter` |
+| Default severity           | low                   |
+| Default confidence         | high                  |
+| Observation kinds required | —                     |
+| Profile checks (any of)    | `tcp_ports`           |
 
-**Evidence required.** Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline.
+**Evidence required.** Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep.
 
-**Detection.** A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity).
+**Detection.** A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port and at least one port answered open or closed (no SYN proxy suspected); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.
 
-**Resolution.** A successful observation shows the address+port closed or filtered. While the port stays open the finding stays active (it records the change until reviewed). A user with `findings:triage` can also resolve it manually after review.
+**Resolution.** A successful observation shows the address+port closed or filtered. Perimeter targets: also a reliable full sweep that covered the port and did not find it open. While the port stays open the finding stays active (it records the change until reviewed). A user with `findings:triage` can also resolve it manually after review.
 
 **Sample advisory** (for `example.com`): _Confirm the newly exposed port is intended_
 
@@ -638,20 +660,21 @@ References:
 
 ### EXP-002 — Public administrative service violating the exposure policy
 
-| Field                      | Value       |
-| -------------------------- | ----------- |
-| Version                    | 1           |
-| Category                   | `exposure`  |
-| Default severity           | high        |
-| Default confidence         | medium      |
-| Observation kinds required | `port`      |
-| Profile checks (any of)    | `tcp_ports` |
+| Field                      | Value                 |
+| -------------------------- | --------------------- |
+| Version                    | 2                     |
+| Category                   | `exposure`            |
+| Applies to                 | `domain`, `perimeter` |
+| Default severity           | high                  |
+| Default confidence         | medium                |
+| Observation kinds required | —                     |
+| Profile checks (any of)    | `tcp_ports`           |
 
-**Evidence required.** Successful `port` observations (state) and, when the profile runs `service_identification`, the Nmap service/product in evidence.
+**Evidence required.** Successful `port` observations (state) and, when the profile runs `service_identification`, the Nmap service/product in evidence. Perimeter targets: also the `port_sweep` summaries.
 
-**Detection.** An open port matches an entry of the exposure policy (`administrativeServices`: port → service, severity). Severity is the policy entry's severity. Confidence high when Nmap's probe identified the matching service, medium when only the port number matches. Accepted exceptions are handled as accepted risk on the finding.
+**Detection.** An open port matches an entry of the exposure policy (`administrativeServices`: port → service, severity), either by its port number or — when Nmap's probe identified the service — by the identified Nmap service name on any port (e.g. `ms-wbt-server` on 33890 is Remote Desktop). Severity is the policy entry's severity. Confidence high when Nmap's probe identified the matching service, medium when only the port number matches. Accepted exceptions are handled as accepted risk on the finding. On perimeter targets, addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.
 
-**Resolution.** A successful observation shows the address+port closed or filtered.
+**Resolution.** A successful observation shows the address+port closed or filtered, or Nmap identifies a service on it that is not in the policy (non-policy port numbers only). Perimeter targets: also a reliable full sweep that covered the port and did not find it open.
 
 **Sample advisory** (for `example.com`): _Remove public access to administrative service_
 
@@ -676,6 +699,7 @@ References:
 | -------------------------- | ----------------------------------- |
 | Version                    | 1                                   |
 | Category                   | `http`                              |
+| Applies to                 | `domain`                            |
 | Default severity           | medium                              |
 | Default confidence         | high                                |
 | Observation kinds required | —                                   |
@@ -709,6 +733,7 @@ References:
 | -------------------------- | ----------------------------------- |
 | Version                    | 1                                   |
 | Category                   | `http`                              |
+| Applies to                 | `domain`                            |
 | Default severity           | low                                 |
 | Default confidence         | high                                |
 | Observation kinds required | —                                   |
@@ -742,6 +767,7 @@ References:
 | -------------------------- | ----------------------------------- |
 | Version                    | 1                                   |
 | Category                   | `http`                              |
+| Applies to                 | `domain`                            |
 | Default severity           | low                                 |
 | Default confidence         | high                                |
 | Observation kinds required | `http`                              |
@@ -776,6 +802,7 @@ References:
 | -------------------------- | -------------- |
 | Version                    | 1              |
 | Category                   | `http`         |
+| Applies to                 | `domain`       |
 | Default severity           | informational  |
 | Default confidence         | high           |
 | Observation kinds required | `http`         |
@@ -803,14 +830,15 @@ References:
 
 ### HTTP-005 — Software version disclosed in HTTP headers
 
-| Field                      | Value          |
-| -------------------------- | -------------- |
-| Version                    | 1              |
-| Category                   | `http`         |
-| Default severity           | informational  |
-| Default confidence         | high           |
-| Observation kinds required | `http`         |
-| Profile checks (any of)    | `http_headers` |
+| Field                      | Value                 |
+| -------------------------- | --------------------- |
+| Version                    | 1                     |
+| Category                   | `http`                |
+| Applies to                 | `domain`, `perimeter` |
+| Default severity           | informational         |
+| Default confidence         | high                  |
+| Observation kinds required | `http`                |
+| Profile checks (any of)    | `http_headers`        |
 
 **Evidence required.** An http observation with a response and evidence.server / evidence.xPoweredBy captured (profile runs `http_headers`). Raised from `success` or `partial` (the header came from a real response); resolved only from `success`.
 
@@ -839,6 +867,7 @@ References:
 | -------------------------- | ----------- |
 | Version                    | 1           |
 | Category                   | `asset`     |
+| Applies to                 | `domain`    |
 | Default severity           | medium      |
 | Default confidence         | medium      |
 | Observation kinds required | —           |
@@ -868,12 +897,81 @@ References:
 - <https://www.icann.org/resources/pages/abuse-2014-01-29-en>
 - <https://www.cisa.gov/news-events/news/avoiding-social-engineering-and-phishing-attacks>
 
+### PERIM-001 — Firewall or VPN gateway interface reachable from the internet
+
+| Field                      | Value           |
+| -------------------------- | --------------- |
+| Version                    | 1               |
+| Category                   | `exposure`      |
+| Applies to                 | `perimeter`     |
+| Default severity           | high            |
+| Default confidence         | medium          |
+| Observation kinds required | —               |
+| Profile checks (any of)    | `perimeter_web` |
+
+**Evidence required.** Successful `http` observations of the perimeter web check (HTML `title`, `Server` header in evidence), successful `tls` observations (certificate issuer, no SNI) and open `port` observations with the Nmap service `product`, per address and port.
+
+**Detection.** The HTTP title or Server header, the TLS certificate issuer or the Nmap product of an address+port matches a known firewall / VPN gateway fingerprint (Fortinet FortiGate and its SSL-VPN, Palo Alto PAN-OS and GlobalProtect, Cisco ASA/AnyConnect, SonicWall, Check Point Gaia and Mobile Access, Sophos UTM/XG, pfSense, OPNsense). High for a management interface, medium for a VPN portal. Confidence high when two or more signals match, medium for one.
+
+**Resolution.** A successful HTTP or TLS observation of the address+port that matches no fingerprint, a successful observation of the port closed or filtered, or a reliable full sweep that did not find the port open. Never on an address whose scan looks blocked or distorted (PERIM-002).
+
+**Sample advisory** (for `203.0.113.10`): _Remove internet access to the Fortinet FortiGate management interface_
+
+203.0.113.10:10443 serves the Fortinet FortiGate management interface to the internet. Management interfaces should be reachable only from internal or management networks; keep the firmware patched — these devices are frequently listed in the CISA Known Exploited Vulnerabilities catalogue. Edge devices sit in front of everything else: a vulnerability or weak credential on the firewall or VPN gateway can give an attacker a foothold inside the network and visibility of its traffic.
+
+Recommended actions:
+
+- Restrict the management interface to internal or dedicated management networks (or a VPN), and disable administrative access on the WAN interface.
+- Keep the device firmware patched; subscribe to the vendor security advisories and check the CISA Known Exploited Vulnerabilities catalogue for this product.
+- Require multi-factor authentication for administrators and VPN users, and review authentication logs for unexpected access.
+- If the exposure is required, record an accepted-risk decision with a review date.
+
+References:
+
+- <https://www.cisa.gov/known-exploited-vulnerabilities-catalog>
+- <https://www.cisa.gov/news-events/directives/bod-23-02-mitigating-risk-internet-exposed-management-interfaces>
+- <https://csrc.nist.gov/publications/detail/sp/800-41/rev-1/final>
+
+### PERIM-002 — Perimeter scan possibly blocked or distorted by the firewall
+
+| Field                      | Value       |
+| -------------------------- | ----------- |
+| Version                    | 1           |
+| Category                   | `exposure`  |
+| Applies to                 | `perimeter` |
+| Default severity           | medium      |
+| Default confidence         | medium      |
+| Observation kinds required | —           |
+| Profile checks (any of)    | `tcp_ports` |
+
+**Evidence required.** Successful `port_sweep` summaries (full sweep) or `port` observations (quick scan) of the current job, and the open ports of the previous scan of the same address.
+
+**Detection.** A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before. An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.
+
+**Resolution.** A later successful scan of the address that looks normal (a previously open port still open, or a port answering closed, and no SYN proxy suspected). A user with `findings:triage` can also resolve it manually after review.
+
+**Sample advisory** (for `203.0.113.10`): _Allowlist the scan host on the firewall_
+
+The scan of 203.0.113.10 looked blocked or distorted by the firewall. Results for this IP are not trusted until a normal scan: open ports may be missed and existing findings are kept open. While the scan is blocked, newly exposed services on this address go unnoticed and resolved issues cannot be confirmed.
+
+Recommended actions:
+
+- Allowlist the scan host's public address on the firewall's IPS / DoS-protection policy (for this target only), then request a new scan.
+- If the services on this address were intentionally removed, confirm it and resolve this finding after review.
+- If the firewall uses a SYN proxy or tarpit for unused ports, exclude the scan host from it so real open ports can be told apart.
+
+References:
+
+- <https://csrc.nist.gov/publications/detail/sp/800-41/rev-1/final>
+- <https://www.cisecurity.org/controls/cis-controls-list>
+
 ### REG-001 — Domain registration expiry within 30 days
 
 | Field                      | Value          |
 | -------------------------- | -------------- |
 | Version                    | 1              |
 | Category                   | `registration` |
+| Applies to                 | `domain`       |
 | Default severity           | high           |
 | Default confidence         | high           |
 | Observation kinds required | `registration` |
@@ -908,6 +1006,7 @@ References:
 | -------------------------- | -------------- |
 | Version                    | 1              |
 | Category                   | `registration` |
+| Applies to                 | `domain`       |
 | Default severity           | medium         |
 | Default confidence         | medium         |
 | Observation kinds required | `registration` |
@@ -943,6 +1042,7 @@ References:
 | -------------------------- | ------------------------------------------------------------- |
 | Version                    | 1                                                             |
 | Category                   | `software`                                                    |
+| Applies to                 | `domain`, `perimeter`                                         |
 | Default severity           | medium                                                        |
 | Default confidence         | medium                                                        |
 | Observation kinds required | —                                                             |
@@ -978,6 +1078,7 @@ References:
 | -------------------------- | ------------------------------------------------------------- |
 | Version                    | 2                                                             |
 | Category                   | `software`                                                    |
+| Applies to                 | `domain`, `perimeter`                                         |
 | Default severity           | high                                                          |
 | Default confidence         | medium                                                        |
 | Observation kinds required | —                                                             |
@@ -1011,6 +1112,7 @@ References:
 | -------------------------- | -------------------------------------- |
 | Version                    | 1                                      |
 | Category                   | `tls`                                  |
+| Applies to                 | `domain`, `perimeter`                  |
 | Default severity           | high                                   |
 | Default confidence         | high                                   |
 | Observation kinds required | `tls`                                  |
@@ -1043,6 +1145,7 @@ References:
 | -------------------------- | -------------------------------------- |
 | Version                    | 1                                      |
 | Category                   | `tls`                                  |
+| Applies to                 | `domain`                               |
 | Default severity           | medium                                 |
 | Default confidence         | high                                   |
 | Observation kinds required | `tls`                                  |
@@ -1076,6 +1179,7 @@ References:
 | -------------------------- | -------------------------------------- |
 | Version                    | 1                                      |
 | Category                   | `tls`                                  |
+| Applies to                 | `domain`, `perimeter`                  |
 | Default severity           | medium                                 |
 | Default confidence         | high                                   |
 | Observation kinds required | `tls`                                  |
@@ -1108,6 +1212,7 @@ References:
 | -------------------------- | -------------------------------------- |
 | Version                    | 1                                      |
 | Category                   | `tls`                                  |
+| Applies to                 | `domain`, `perimeter`                  |
 | Default severity           | medium                                 |
 | Default confidence         | medium                                 |
 | Observation kinds required | `tls`                                  |
@@ -1142,6 +1247,7 @@ References:
 | -------------------------- | -------------------------------------- |
 | Version                    | 1                                      |
 | Category                   | `tls`                                  |
+| Applies to                 | `domain`                               |
 | Default severity           | medium                                 |
 | Default confidence         | high                                   |
 | Observation kinds required | `tls`                                  |

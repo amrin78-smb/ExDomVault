@@ -4,6 +4,7 @@ import { dnsRules } from './rules/dns.ts';
 import { emailRules } from './rules/email.ts';
 import { exposureRules } from './rules/exposure.ts';
 import { httpRules } from './rules/http.ts';
+import { perimeterRules } from './rules/perimeter.ts';
 import { registrationRules } from './rules/registration.ts';
 import { softwareRules } from './rules/software.ts';
 import { tlsRules } from './rules/tls.ts';
@@ -17,6 +18,7 @@ export const RULES: readonly Rule[] = [
   ...tlsRules,
   ...httpRules,
   ...exposureRules,
+  ...perimeterRules,
   ...assetRules,
   ...softwareRules,
   ...brandRules,

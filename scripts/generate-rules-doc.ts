@@ -69,6 +69,16 @@ const SAMPLES: Record<string, Partial<FindingCandidate>> = {
       backportDistribution: 'Ubuntu',
     },
   },
+  'PERIM-001': {
+    hostname: '203.0.113.10',
+    component: '203.0.113.10:10443',
+    evidence: { product: 'Fortinet FortiGate', kind: 'management', fingerprint: 'fortigate_admin' },
+  },
+  'PERIM-002': {
+    hostname: '203.0.113.10',
+    component: 'scan-reliability:203.0.113.10',
+    evidence: { ipAddress: '203.0.113.10', reason: 'previously_open_ports_silent' },
+  },
   'SOFT-002': {
     hostname: `www.${APEX}`,
     component: `http_header:www.${APEX}:php:CVE-2024-4577`,
@@ -122,6 +132,7 @@ function renderRule(rule: Rule): string {
     '| --- | --- |',
     `| Version | ${rule.version} |`,
     `| Category | \`${rule.category}\` |`,
+    `| Applies to | ${list(rule.subjects ?? ['domain'])} |`,
     `| Default severity | ${rule.defaultSeverity} |`,
     `| Default confidence | ${rule.defaultConfidence} |`,
     `| Observation kinds required | ${list(rule.requires)} |`,
@@ -168,6 +179,8 @@ async function render(): Promise<string> {
     'successful observations of every kind it requires; failed, timed-out, partial or missing evidence',
     'neither raises nor resolves a finding. A finding resolves only when its rule evaluated the same',
     'component with successful evidence and the condition was absent.',
+    'Each rule applies to domain jobs, perimeter (IP range) jobs or both ("Applies to"); for perimeter',
+    'jobs the finding hostname is the IP address.',
     '',
     `## Risk model ${RISK_MODEL_VERSION}`,
     '',

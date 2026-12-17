@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { evaluate, fingerprint } from './evaluator.ts';
+import { openPort, portState } from './fixtures/exposure-fixtures.ts';
+import { perimeterContext, portSweep } from './fixtures/builders.ts';
+import { exp001 } from './rules/exposure.ts';
 import { riskScore } from './risk.ts';
 import {
   emptyObservationSet,
@@ -122,6 +125,65 @@ describe('evaluate', () => {
       resolutions: [],
       errors: [{ ruleId: 'T-001', message: 'boom' }],
     });
+  });
+});
+
+describe('evaluate: rule subjects', () => {
+  it('skips a domain-only rule for a perimeter context', () => {
+    const res = evaluate(
+      {
+        context: { ...perimeterContext(), checks: ['dns'] },
+        current: dnsSet('success'),
+        previous: emptyObservationSet(),
+      },
+      [rule()],
+    );
+    expect(res).toMatchObject({ upserts: [], resolutions: [], skipped: ['T-001'] });
+  });
+
+  it('runs a rule declared for perimeter subjects only for perimeter contexts', () => {
+    const perimeterOnly = rule({ subjects: ['perimeter'] });
+    const domainRes = evaluate(
+      { context, current: dnsSet('success'), previous: emptyObservationSet() },
+      [perimeterOnly],
+    );
+    expect(domainRes.skipped).toEqual(['T-001']);
+    const perimeterRes = evaluate(
+      {
+        context: { ...perimeterContext(), checks: ['dns'] },
+        current: dnsSet('success'),
+        previous: emptyObservationSet(),
+      },
+      [perimeterOnly],
+    );
+    expect(perimeterRes.skipped).toEqual([]);
+    expect(perimeterRes.upserts).toHaveLength(1);
+  });
+
+  it('runs EXP-001 for both domain and perimeter contexts', () => {
+    const current = { ...emptyObservationSet(), ports: [portState('203.0.113.10', 22, 'closed')] };
+    const domainRes = evaluate(
+      {
+        context: { ...context, checks: ['tcp_ports'] },
+        current,
+        previous: emptyObservationSet(),
+      },
+      [exp001],
+    );
+    expect(domainRes.skipped).toEqual([]);
+    const perimeterRes = evaluate(
+      {
+        context: perimeterContext(),
+        current: {
+          ...emptyObservationSet(),
+          ports: [openPort('203.0.113.10', 443)],
+          portSweeps: [portSweep()],
+        },
+        previous: emptyObservationSet(),
+      },
+      [exp001],
+    );
+    expect(perimeterRes.skipped).toEqual([]);
   });
 });
 

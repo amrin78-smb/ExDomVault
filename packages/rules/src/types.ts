@@ -20,7 +20,13 @@ export type RuleCategory =
   'dns' | 'email' | 'tls' | 'http' | 'exposure' | 'registration' | 'asset' | 'software';
 
 export type ObservationKind =
-  'dns' | 'registration' | 'tls' | 'http' | 'port' | 'discovery' | 'lookalike';
+  'dns' | 'registration' | 'tls' | 'http' | 'port' | 'port_sweep' | 'discovery' | 'lookalike';
+
+/**
+ * What a job evaluates: a domain (and its assets) or a perimeter target (an approved IP range).
+ * Rules declare the subjects they apply to; absent = `['domain']`.
+ */
+export type RuleSubject = 'domain' | 'perimeter';
 
 // --- Observations as rules see them (normalised from storage; all times ISO UTC) -------------
 
@@ -79,6 +85,22 @@ export interface PortObservation extends ObservationBase {
   service: string | null;
 }
 
+/**
+ * Perimeter full-sweep summary for one address (counts only). A sweep uploads only its OPEN ports as
+ * `port` observations, so a port missing from those is closed/filtered — but only if the sweep is
+ * trustworthy (see `unreliableAddresses`). `synProxySuspected`: the firewall answered (almost) every
+ * port as open; such a sweep is never trusted.
+ */
+export interface PortSweepObservation extends ObservationBase {
+  ipAddress: string;
+  portFrom: number;
+  portTo: number;
+  open: number;
+  closed: number;
+  filtered: number;
+  synProxySuspected: boolean;
+}
+
 export interface DiscoveryObservation extends ObservationBase {
   hostname: string;
   source: string;
@@ -107,6 +129,7 @@ export interface ObservationSet {
   tls: TlsObservation[];
   http: HttpObservation[];
   ports: PortObservation[];
+  portSweeps: PortSweepObservation[];
   discovery: DiscoveryObservation[];
   lookalike: LookalikeObservation[];
 }
@@ -117,6 +140,7 @@ export const emptyObservationSet = (): ObservationSet => ({
   tls: [],
   http: [],
   ports: [],
+  portSweeps: [],
   discovery: [],
   lookalike: [],
 });
@@ -195,6 +219,18 @@ export interface EvaluationContext {
    * checked all of them (the brand target succeeded). Only a complete run may resolve LOOK-001.
    */
   lookalike?: { complete: boolean; candidates: readonly string[] };
+  /**
+   * Perimeter jobs only. The caller then sets `domain = { id: targetId, fqdn: <cidr>, criticality,
+   * verified: true }`; rules use the IP (`subjectHostname`) as the finding hostname, never the CIDR.
+   */
+  perimeter?: {
+    targetId: string;
+    label: string;
+    /** Canonical addresses of the target (the range expanded). */
+    addresses: readonly string[];
+    /** Ports marked expected, in `portComponent` form (`203.0.113.10:443`, `[2001:db8::1]:22`). */
+    expectedPorts: readonly string[];
+  };
 }
 
 export interface EvaluationInput {
@@ -261,6 +297,8 @@ export interface Rule {
   id: string;
   version: number;
   category: RuleCategory;
+  /** Subjects the rule applies to; absent = `['domain']`. Others are skipped by `evaluate()`. */
+  subjects?: readonly RuleSubject[];
   title: string;
   /** Observation kinds the rule needs; without SUCCESSFUL current observations of these, it is skipped. */
   requires: readonly ObservationKind[];

@@ -104,7 +104,16 @@ function sourceText(source: SoftwareSighting['source']): string {
   return source === 'http_header' ? 'in its HTTP response headers' : 'to service identification';
 }
 
+/**
+ * Finding hostname: the HTTP URL's host, else the domain. Perimeter jobs never use `domain.fqdn`
+ * (it holds the target CIDR): the sighting's IP (service identification) or the URL host, which is
+ * the IP there (unbracketed).
+ */
 function hostnameOf(s: SoftwareSighting, input: EvaluationInput): string {
+  if (input.context.perimeter) {
+    const host = s.source === 'http_header' ? s.hostname : s.ipAddress;
+    if (host) return host.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  }
   return s.source === 'http_header' && s.hostname ? s.hostname : input.context.domain.fqdn;
 }
 
@@ -156,6 +165,7 @@ function backportAction(distribution: string | null): string[] {
 
 export const soft001: Rule = {
   id: 'SOFT-001',
+  subjects: ['domain', 'perimeter'],
   version: 1,
   category: 'software',
   title: 'End-of-life software exposed',
@@ -277,6 +287,7 @@ const isPatchLevelHidden = (product: string) => softwareProduct(product)?.patchL
 
 export const soft002: Rule = {
   id: 'SOFT-002',
+  subjects: ['domain', 'perimeter'],
   version: 2,
   category: 'software',
   title: 'Version possibly affected by a known-exploited vulnerability',
