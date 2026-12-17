@@ -615,7 +615,7 @@ def test_sweep_without_the_host_in_the_report_is_a_failure(nmap_runs):
     assert err.value.code == "nmap_no_results"
 
 
-def test_stage_two_failure_keeps_stage_one_ports_as_partial(nmap_runs, monkeypatch):
+def test_stage_two_failure_keeps_stage_one_open_ports_as_success(nmap_runs, monkeypatch):
     calls = []
 
     def fake(argv, *, timeout, should_stop=lambda: False, **_kw):
@@ -628,7 +628,10 @@ def test_stage_two_failure_keeps_stage_one_ports_as_partial(nmap_runs, monkeypat
     result, out = sweep(FakePolicy())
     assert [r.port for r in result] == [22]
     (port_obs,) = [o for o in out if o["kind"] == "port"]
-    assert port_obs["resultStatus"] == "partial" and port_obs["service"] is None
+    # Stage 1 proved the port open: the state stays trusted (a `partial` open port would look
+    # absent from a successful sweep and resolve its findings); only the service is unknown.
+    assert port_obs["resultStatus"] == "success" and port_obs["service"] is None
+    assert port_obs["evidence"]["serviceIdentification"] == "failed"
     (summary,) = [o for o in out if o["kind"] == "port_sweep"]
     assert summary["resultStatus"] == "success"  # the sweep itself completed
 

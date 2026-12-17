@@ -235,8 +235,10 @@ without any domain. Worker code: `worker/app/perimeter.py` (`PerimeterPolicy`),
 - **Incomplete scans.** A sweep cut short by `--host-timeout` (Nmap's `timedout="true"`) produces a
   `port_sweep` summary with `resultStatus: "partial"`; non-open port states of such a run are
   `partial` too, so absence is never proven. A failed stage 2 keeps the stage-1 open ports as
-  `partial` observations without service data. `<extraports>` counts are read from their `count`
-  attribute; counts exceeding the range fail the check (`nmap_output_invalid`).
+  `success` observations (the state is proven) without service data and with
+  `evidence.serviceIdentification: "failed"`; the rules and the evaluation baseline also count any
+  `partial` open port as open, so a failed stage 2 never resolves a finding. `<extraports>` counts
+  are read from their `count` attribute; counts exceeding the range fail the check (`nmap_output_invalid`).
 - **`perimeter_web`.** For open ports whose service is `http`, `https`, `ssl/http` or `http-proxy`, or
   whose number is 80, 443, 541, 4443, 8080, 8443, 8888 or 10443 (at most 32 per address): one TLS
   handshake with **no SNI** (`server_hostname=None`, non-verifying context) through

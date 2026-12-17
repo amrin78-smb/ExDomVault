@@ -905,13 +905,22 @@ async function trustedSweeps(
   }
   if (byIp.size === 0) return new Map();
 
-  // Open ports each sweep job found per address (sweeps upload only their open ports).
+  // Open ports each sweep job found per address (sweeps upload only their open ports). A `partial`
+  // open port counts: stage 1 proved it open, only service identification failed.
   const p = portObservations;
   const jobIds = [...new Set([...byIp.values()].flat().map((s) => s.jobId))];
   const opened = await tx
     .select({ jobId: p.scanJobId, ip: p.ipAddress, port: p.port })
     .from(p)
-    .where(and(inArray(p.scanJobId, jobIds), eq(p.resultStatus, 'success'), eq(p.state, 'open')))
+    .where(
+      and(
+        inArray(p.scanJobId, jobIds),
+        inArray(p.ipAddress, [...byIp.keys()]),
+        inArray(p.resultStatus, ['success', 'partial']),
+        eq(p.state, 'open'),
+      ),
+    )
+    .orderBy(asc(p.scanJobId), asc(p.ipAddress), asc(p.port))
     .limit(cap);
   const openOf = new Map<string, Set<number>>();
   for (const o of opened) {
@@ -986,14 +995,21 @@ async function previousPerimeterObservations(
   const answered = sql`exists (
     select 1 from port_observations p2
     where p2.scan_job_id = ${p.scanJobId} and p2.ip_address = ${p.ipAddress}
-      and p2.result_status = 'success' and p2.state <> 'filtered'
+      and ((p2.result_status = 'success' and p2.state <> 'filtered')
+        or (p2.result_status = 'partial' and p2.state = 'open'))
   )`;
+  // Successful observations, plus `partial` OPEN ports (state proven by stage 1; only the service
+  // identification failed): otherwise a still-open port would look absent from its trusted sweep.
+  const usable = or(
+    eq(p.resultStatus, 'success'),
+    and(eq(p.resultStatus, 'partial'), eq(p.state, 'open')),
+  );
   const ports = (
     await tx
       .selectDistinctOn([p.ipAddress, p.port], { o: p })
       .from(p)
       .innerJoin(scanJobs, eq(scanJobs.id, p.scanJobId))
-      .where(and(earlier, eq(p.resultStatus, 'success'), sinceTrusted, answered))
+      .where(and(earlier, usable, sinceTrusted, answered))
       .orderBy(asc(p.ipAddress), asc(p.port), desc(p.observedAt), desc(p.id))
       .limit(cap)
   ).map((r) => r.o);

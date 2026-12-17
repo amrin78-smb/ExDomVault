@@ -368,6 +368,42 @@ describe('perimeter evaluation', () => {
     }
   });
 
+  it('a failed stage 2 (open ports uploaded partial) neither resolves nor flags the address (C1)', async () => {
+    const targetId = await makeTarget();
+    const HTTP_ALT = { port: 8080, service: 'http-proxy' };
+    const s0 = await fullSweep(targetId, [], 5);
+    expect(await evaluateJob(t.db, s0, clock)).toMatchObject({ created: 0 });
+
+    // s1: RDP and 8080 open → EXP-001 ×2 + EXP-002 3389.
+    advance();
+    const s1 = await fullSweep(targetId, [RDP, HTTP_ALT]);
+    expect(await evaluateJob(t.db, s1, clock)).toMatchObject({ created: 3 });
+    const rdpSeen = (await byKey()).get(`EXP-001 ${IP}:3389`)!.lastSeenAt;
+
+    // s2: stage 2 failed: RDP uploaded `partial` (state proven, service unknown); 8080 gone and
+    // nothing answered closed. RDP is still open: only 8080 resolves, no PERIM-002.
+    advance();
+    const s2 = await runJob(targetId, 'full', (tid) => [
+      { ...portObs(tid(IP), { port: 3389 }), resultStatus: 'partial', service: null },
+      sweepObs(tid(IP), { open: 1, closed: 0 }),
+    ]);
+    expect(await evaluateJob(t.db, s2, clock)).toMatchObject({ resolved: 1, created: 0 });
+    let f = await byKey();
+    expect(f.has(`PERIM-002 scan-reliability:${IP}`)).toBe(false);
+    expect(f.get(`EXP-002 ${IP}:3389`)!.status).toBe('open');
+    expect(f.get(`EXP-001 ${IP}:3389`)!.status).toBe('open');
+    expect(f.get(`EXP-001 ${IP}:8080`)!.status).toBe('resolved');
+
+    // s3: s2 is the trusted baseline (its partial RDP counts as open): 8080 is new again
+    // (recurrence), RDP is not "newly" open.
+    advance();
+    const s3 = await fullSweep(targetId, [RDP, HTTP_ALT]);
+    expect(await evaluateJob(t.db, s3, clock)).toMatchObject({ reopened: 1, created: 0 });
+    f = await byKey();
+    expect(f.get(`EXP-001 ${IP}:8080`)).toMatchObject({ status: 'open', recurrenceCount: 1 });
+    expect(f.get(`EXP-001 ${IP}:3389`)!.lastSeenAt).toEqual(rdpSeen);
+  });
+
   it('defers a job while an earlier job of the same target is unevaluated', async () => {
     const targetId = await makeTarget();
     const s1 = await fullSweep(targetId, [RDP]);

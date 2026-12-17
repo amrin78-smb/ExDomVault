@@ -455,8 +455,9 @@ version?, serviceMethod? }`. `tls_configuration` is accepted in profiles but not
 Perimeter jobs produce (per address):
 
 - `port`: one per **open** port for a full sweep (stage-2 service data when available); every listed
-  port's state for a quick (port-list) scan. A port whose service identification failed is `partial`
-  with `evidence.serviceIdentification: "failed"`; non-open states from a timed-out run are `partial`.
+  port's state for a quick (port-list) scan. A port whose service identification failed stays
+  `success` (stage 1 proved it open) with `evidence.serviceIdentification: "failed"`; non-open
+  states from a timed-out run are `partial`.
 - `port_sweep` (full sweeps only, one per address): `ipAddress`, `protocol: "tcp"`, `portFrom`,
   `portTo`, `open`, `closed`, `filtered` (stage-1 counts; `<extraports>` counted from `count`),
   `synProxySuspected` (more than 512 open: no `port` observations are sent). `resultStatus` is

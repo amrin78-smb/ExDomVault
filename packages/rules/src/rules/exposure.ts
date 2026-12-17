@@ -61,10 +61,17 @@ export function subjectHostname(context: EvaluationContext, ip: string): string 
 
 type PortsByIp = Map<string, Set<number>>;
 
+/**
+ * Open ports per address. A `partial` open observation counts too: the connect scan proved the port
+ * open and only a later step (service identification) failed — treating it as absent would let a
+ * failed stage 2 resolve findings or flag the address as blocked.
+ */
 function openByIp(ports: readonly PortObservation[]): PortsByIp {
   const out: PortsByIp = new Map();
-  for (const p of successful(ports)) {
-    if (p.state !== 'open') continue;
+  for (const p of ports) {
+    if (p.state !== 'open' || (p.resultStatus !== 'success' && p.resultStatus !== 'partial')) {
+      continue;
+    }
     const ip = normalizeIp(p.ipAddress);
     let set = out.get(ip);
     if (!set) out.set(ip, (set = new Set()));
@@ -226,7 +233,11 @@ export const exp001: Rule = {
     const { context } = input;
     const perimeter = context.perimeter;
     const baseline = new Map<string, Map<number, PortObservation['state']>>();
-    for (const p of successful(input.previous.ports)) {
+    // A `partial` open port in the baseline is open (stage 1 proved it; see `openByIp`).
+    const usable = input.previous.ports.filter(
+      (p) => p.resultStatus === 'success' || (p.resultStatus === 'partial' && p.state === 'open'),
+    );
+    for (const p of usable) {
       const ip = normalizeIp(p.ipAddress);
       let ports = baseline.get(ip);
       if (!ports) baseline.set(ip, (ports = new Map()));

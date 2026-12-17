@@ -741,7 +741,9 @@ def check_tcp_ports_address(
                 if result.state == "open":
                     identified[result.port] = result
         except (CheckFailed, TargetTimeout) as exc:
-            # Stage-1 evidence stands; the ports are reported ``partial`` (service unknown).
+            # Stage-1 evidence stands: the ports were proven open, so they stay ``success`` (a
+            # ``partial`` open port would look absent from the successful sweep and resolve its
+            # findings); evidence.serviceIdentification = "failed" records the unknown service.
             stage_two_failed = True
             log_event(
                 _log, logging.WARNING, "nmap_stage2_failed",
@@ -753,7 +755,6 @@ def check_tcp_ports_address(
         merged = identified.get(result.port, result) if result.state == "open" else result
         observation = build_port_observation(target_id, merged)
         if result.state == "open" and stage_two_failed:
-            observation["resultStatus"] = "partial"
             observation["evidence"]["serviceIdentification"] = "failed"
         elif result.state != "open" and stage.timed_out:
             observation["resultStatus"] = "partial"  # an incomplete scan never proves absence

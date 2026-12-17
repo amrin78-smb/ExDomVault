@@ -375,6 +375,37 @@ describe('scan reliability', () => {
     });
   });
 
+  describe('stage 2 (service identification) failed: open ports uploaded partial', () => {
+    const partialOpen = (p: number) =>
+      port(
+        { ipAddress: IP4, port: p, state: 'open', service: null },
+        { status: 'partial', evidence: { method: 'nmap-sT', serviceIdentification: 'failed' } },
+      );
+
+    it.each([
+      ['with closed ports', 3],
+      ['with no closed port', 0],
+    ])('%s: the port still counts as open — nothing resolved, no PERIM-002', (_, closed) => {
+      const i = pinput(
+        { ports: [partialOpen(3389)], portSweeps: [sweep({ open: 1, closed })] },
+        { ports: prevOpen(3389), portSweeps: prevSweep({ open: 1, closed: 3 }) },
+      );
+      expect(unreliableAddresses(i).size).toBe(0);
+      expect(sweptAbsent(i)).toEqual([]);
+      const r = evaluate(i, RULES);
+      expect(r.resolutions.filter((x) => x.component === '203.0.113.10:3389')).toEqual([]);
+      expect(r.upserts.filter((u) => u.ruleId === 'PERIM-002')).toEqual([]);
+    });
+
+    it('a partial open port in the baseline is open: still open now is not "newly" open', () => {
+      const i = pinput(
+        { ports: [openPort(IP4, 3389)], portSweeps: [sweep({ open: 1, closed: 3 })] },
+        { ports: asPrevious([partialOpen(3389)]), portSweeps: prevSweep({ open: 1, closed: 3 }) },
+      );
+      expect(exp001.evaluate(i).findings).toEqual([]);
+    });
+  });
+
   it('failed sweeps are ignored (neither reliable nor unreliable)', () => {
     const failed = portSweep(
       { ipAddress: IP4, open: 0, closed: 0, filtered: 0 },
