@@ -8,6 +8,7 @@ import {
   scanJobListResponseSchema,
   scanProfileListResponseSchema,
   workerCredentialCreatedResponseSchema,
+  type DomainScopeSnapshot,
   type ClaimedJob,
   type Role,
 } from '@exdomainvault/shared';
@@ -227,7 +228,9 @@ describe('creating scans', () => {
     const { targets, scopeSnapshot } = await requestScan(d.id, 'standard', ACTIVE_ON);
     expect(targets.map((x) => x.hostname)).toEqual(['example.com']);
     expect(targets[0]?.assetId).not.toBeNull();
-    expect(scopeSnapshot.targets.map((x) => x.hostname)).toEqual(['example.com']);
+    expect((scopeSnapshot as DomainScopeSnapshot).targets.map((x) => x.hostname)).toEqual([
+      'example.com',
+    ]);
     const assetRows = await t.db
       .select()
       .from(schema.assets)

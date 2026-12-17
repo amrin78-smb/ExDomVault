@@ -11,6 +11,7 @@ const JOB_ID = '7d1f8c2e-3b4a-4c5d-9e6f-0a1b2c3d4e5f';
 const job = (overrides: Partial<ScanJob> = {}): ScanJob => ({
   id: JOB_ID,
   jobType: 'scan',
+  perimeterTarget: null,
   profile: 'passive',
   domain: { id: DOMAIN_ID, fqdn: 'example.com' },
   status: 'queued',

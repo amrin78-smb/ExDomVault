@@ -10,7 +10,7 @@ import {
   generateLookalikes,
   lookalikeCheckResponseSchema,
   lookalikeListResponseSchema,
-  scopeSnapshotSchema,
+  domainScopeSnapshotSchema,
   workerCredentialCreatedResponseSchema,
   type ClaimedJob,
   type Role,
@@ -209,7 +209,7 @@ describe('POST /domains/:id/lookalikes/check', () => {
 
     const [job] = await t.db.select().from(scanJobs).where(eq(scanJobs.id, body.scanJobId));
     expect(job).toMatchObject({ profile: 'brand', jobType: 'scan', status: 'queued' });
-    const snap = scopeSnapshotSchema.parse(job!.scopeSnapshot);
+    const snap = domainScopeSnapshotSchema.parse(job!.scopeSnapshot);
     expect(snap.profile.config).toMatchObject({ active: false, checks: ['lookalike'] });
     expect(snap.targets).toEqual([{ assetId: null, hostname: 'example.com' }]);
     const names = snap.lookalike!.candidates.map((c) => c.candidate);
@@ -266,7 +266,7 @@ describe('weekly scheduler', () => {
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ domainId: on, profile: 'brand', priority: BRAND_PRIORITY });
     expect(
-      scopeSnapshotSchema.parse(jobs[0]!.scopeSnapshot).lookalike!.candidates.length,
+      domainScopeSnapshotSchema.parse(jobs[0]!.scopeSnapshot).lookalike!.candidates.length,
     ).toBeGreaterThan(100);
     // Queued already: nothing more.
     expect(await scheduleBrandMonitoring(t.db, clock)).toBe(0);

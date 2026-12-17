@@ -10,7 +10,7 @@ import {
   type HostingOrgSummary,
   type NetworkJobContext,
   type NetworkObservation,
-  type ScopeSnapshot,
+  type DomainScopeSnapshot,
 } from '@exdomainvault/shared';
 import { canonicalIp, isProhibitedAddress, parseCidr, parseIp } from '@exdomainvault/shared/net';
 import { eq, sql, type SQL } from 'drizzle-orm';
@@ -159,7 +159,7 @@ const invalid = (index: number, field: string, message: string) =>
  */
 export function validateNetworkObservation(
   job: Pick<ScanJobRow, 'jobType'>,
-  snapshot: ScopeSnapshot,
+  snapshot: DomainScopeSnapshot,
   target: JobTargetRef,
   o: NetworkObservation,
   i: number,

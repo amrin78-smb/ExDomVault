@@ -297,6 +297,7 @@ export const profiles = {
 export const queuedJob = (domainId: string, fqdn: string, profile: string): ScanJob => ({
   id: JOB_ID,
   jobType: 'scan',
+  perimeterTarget: null,
   profile,
   domain: { id: domainId, fqdn },
   status: 'queued',

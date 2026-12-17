@@ -10,6 +10,7 @@ import {
   type ScanJobListResponse,
   type ScanProfile,
   type ScanTargetStatus,
+  type DomainScopeSnapshot,
   type ScopeSnapshot,
 } from '@exdomainvault/shared';
 import { isWithinDomain } from '@exdomainvault/shared/hostname';
@@ -166,7 +167,7 @@ export function buildSnapshot(
   now: Date,
   /** Active approved networks (active profiles only; passive snapshots never carry any). */
   approvedNetworks: readonly string[] = [],
-): ScopeSnapshot {
+): DomainScopeSnapshot {
   return {
     version: 1,
     createdAt: now.toISOString(),
@@ -182,6 +183,7 @@ export function buildSnapshot(
     profile: { key: profile.key, version: profile.version, config: profile.config },
     targets,
     approvedNetworks: profile.config.active ? [...approvedNetworks] : [],
+    perimeterExcluded: [],
   };
 }
 
@@ -444,6 +446,8 @@ function toJobDto(r: JobJoinRow, counts: Record<ScanTargetStatus, number> | unde
     jobType: j.jobType,
     profile: j.profile,
     domain: j.domainId && r.fqdn ? { id: j.domainId, fqdn: r.fqdn } : null,
+    // No perimeter_target_id column yet (perimeter scanning, later task).
+    perimeterTarget: null,
     status: j.status,
     priority: j.priority,
     reason: j.reason,

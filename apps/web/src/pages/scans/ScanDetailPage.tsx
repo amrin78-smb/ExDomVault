@@ -1,6 +1,7 @@
 import {
   ACTIVE_JOB_STATUSES,
   SCAN_TARGET_STATUSES,
+  isPerimeterSnapshot,
   type ScanJobDetailResponse,
 } from '@exdomainvault/shared';
 import { ArrowLeft } from 'lucide-react';
@@ -100,7 +101,11 @@ export function ScanDetailPage() {
                 {job.domain.fqdn}
               </Link>
             ) : (
-              <span className="font-mono">{scopeSnapshot.domain.fqdn}</span>
+              <span className="font-mono">
+                {isPerimeterSnapshot(scopeSnapshot)
+                  ? scopeSnapshot.perimeter.label
+                  : scopeSnapshot.domain.fqdn}
+              </span>
             )}
           </h1>
           <div className="mt-2 flex items-center gap-3">
@@ -207,12 +212,18 @@ export function ScanDetailPage() {
               {config.concurrency} concurrent · {config.ratePerSecond}/s ·{' '}
               {config.timeouts.targetSeconds} s per target
             </Field>
-            <Field label="Domain authorisation at request time">
-              {scopeSnapshot.domain.verificationStatus}
-              {scopeSnapshot.domain.verificationMethod
-                ? ` (${scopeSnapshot.domain.verificationMethod.replace('_', ' ')})`
-                : ''}
-            </Field>
+            {isPerimeterSnapshot(scopeSnapshot) ? (
+              <Field label="Perimeter target">
+                {scopeSnapshot.perimeter.label} ({scopeSnapshot.perimeter.cidr})
+              </Field>
+            ) : (
+              <Field label="Domain authorisation at request time">
+                {scopeSnapshot.domain.verificationStatus}
+                {scopeSnapshot.domain.verificationMethod
+                  ? ` (${scopeSnapshot.domain.verificationMethod.replace('_', ' ')})`
+                  : ''}
+              </Field>
+            )}
           </dl>
         </Card>
 

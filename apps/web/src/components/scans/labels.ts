@@ -9,6 +9,7 @@ import {
 export const JOB_TYPE_LABELS: Record<ScanJob['jobType'], string> = {
   scan: 'Scan',
   discovery: 'Discovery',
+  perimeter: 'Perimeter',
 };
 
 /**

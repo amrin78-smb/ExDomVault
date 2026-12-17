@@ -19,6 +19,7 @@ const CHECK_LABELS: Record<ScanCheck, string> = {
   discovery: 'Subdomain discovery',
   lookalike: 'Lookalike domains (public resolvers only)',
   network: 'Network ownership (RDAP, reverse DNS)',
+  perimeter_web: 'Perimeter web probes (IP only)',
 };
 
 const formatMs = (ms: number) => (ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`);

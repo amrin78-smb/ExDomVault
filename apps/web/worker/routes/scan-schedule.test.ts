@@ -10,7 +10,7 @@ import {
   workerCredentialCreatedResponseSchema,
   type Role,
   type ScanSchedule,
-  type ScopeSnapshot,
+  type DomainScopeSnapshot,
 } from '@exdomainvault/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -200,7 +200,7 @@ describe('scheduled active scans', () => {
       reason: 'Scheduled standard scan',
       requestedBy: null,
     });
-    const snapshot = job?.scopeSnapshot as ScopeSnapshot;
+    const snapshot = job?.scopeSnapshot as DomainScopeSnapshot;
     expect(snapshot.trigger).toBe('schedule');
     expect(snapshot.requestedBy).toBeNull();
     expect(snapshot.profile.config.active).toBe(true);

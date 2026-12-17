@@ -10,6 +10,8 @@ import {
   type PortSnapshot,
   type RegistrationObservation,
   type ScanCheck,
+  type DomainScopeSnapshot,
+  isPerimeterSnapshot,
   type ScopeSnapshot,
   type TlsSnapshot,
 } from '@exdomainvault/shared';
@@ -110,7 +112,7 @@ const invalid = (index: number, field: string, message: string) =>
  */
 function validate(
   job: ScanJobRow,
-  snapshot: ScopeSnapshot,
+  snapshot: DomainScopeSnapshot,
   networks: readonly string[],
   targetsById: ReadonlyMap<string, JobTargetRef>,
   observations: readonly Observation[],
@@ -161,6 +163,11 @@ function validate(
       return;
     }
 
+    if (o.kind === 'port_sweep') {
+      // Perimeter jobs only (not ingested here yet); domain jobs never produce sweeps.
+      throw invalid(i, 'kind', 'Port sweep observations are accepted for perimeter jobs only.');
+    }
+
     // Active observations: only for an active profile that lists a producing check.
     const producing = o.kind === 'tls' ? [o.check] : CHECKS_FOR_KIND[o.kind];
     if (!config.active || !producing.some((c) => config.checks.includes(c))) {
@@ -205,13 +212,18 @@ function validate(
 export async function ingestObservations(
   tx: Database,
   job: ScanJobRow,
-  snapshot: ScopeSnapshot,
+  scope: ScopeSnapshot,
   targetsById: ReadonlyMap<string, JobTargetRef>,
   observations: readonly Observation[],
   resultId: string,
   now: Date,
 ): Promise<ObservationCounts> {
   if (observations.length === 0) return EMPTY_OBSERVATION_COUNTS;
+  // Perimeter ingestion is a later task; a perimeter snapshot must never reach the domain paths.
+  if (isPerimeterSnapshot(scope)) {
+    throw new ApiError(500, 'internal_error', 'Perimeter results are not supported yet.');
+  }
+  const snapshot = scope;
   // Network-tier observations are checked against the networks the job may still probe right now.
   const needsNetworks = observations.some(
     (o) => o.kind === 'port' || (o.kind === 'tls' && o.check === 'tls_configuration'),

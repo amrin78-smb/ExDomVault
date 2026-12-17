@@ -10,7 +10,12 @@ import {
   type ObservationSet,
   type Rule,
 } from '@exdomainvault/rules';
-import { DNS_RECORD_TYPES, scopeSnapshotSchema, type DnsRecordType } from '@exdomainvault/shared';
+import {
+  DNS_RECORD_TYPES,
+  isPerimeterSnapshot,
+  scopeSnapshotSchema,
+  type DnsRecordType,
+} from '@exdomainvault/shared';
 import { canonicalIp } from '@exdomainvault/shared/net';
 import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { errorFields, type Logger } from '../lib/logger.ts';
@@ -153,6 +158,11 @@ async function evaluateInTx(
   const snapshot = scopeSnapshotSchema.safeParse(job.scopeSnapshot);
   if (!snapshot.success) {
     logger?.warn('rules_evaluation_skipped', { jobId, reason: 'invalid_snapshot' });
+    return summary(jobId, 'skipped');
+  }
+  if (isPerimeterSnapshot(snapshot.data)) {
+    // Perimeter evaluation is a later task; the domain pipeline must not interpret its snapshot.
+    logger?.warn('rules_evaluation_skipped', { jobId, reason: 'perimeter_snapshot' });
     return summary(jobId, 'skipped');
   }
 

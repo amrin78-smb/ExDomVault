@@ -9,7 +9,7 @@ import {
   type LookalikeListResponse,
   type LookalikeObservation,
   type ScanProfile,
-  type ScopeSnapshot,
+  type DomainScopeSnapshot,
 } from '@exdomainvault/shared';
 import { isWithinDomain, normaliseDomain } from '@exdomainvault/shared/hostname';
 import { and, asc, desc, eq, inArray, notExists, or, sql, type SQL } from 'drizzle-orm';
@@ -85,7 +85,7 @@ export function buildBrandSnapshot(
   trigger: 'manual' | 'schedule',
   requestedBy: string | null,
   now: Date,
-): ScopeSnapshot {
+): DomainScopeSnapshot {
   return {
     ...buildSnapshot(
       domain,
@@ -303,7 +303,7 @@ const invalid = (index: number, field: string, message: string) =>
  * snapshot with the snapshot's technique, never a name within the job's own domain.
  */
 export function validateLookalikeObservation(
-  snapshot: ScopeSnapshot,
+  snapshot: DomainScopeSnapshot,
   target: JobTargetRef,
   o: LookalikeObservation,
   index: number,
@@ -419,7 +419,7 @@ export async function loadLookalikeObservations(
 export async function lookalikeContext(
   tx: Database,
   jobId: string,
-  snapshot: ScopeSnapshot,
+  snapshot: DomainScopeSnapshot,
 ): Promise<{ lookalike?: { complete: boolean; candidates: string[] } }> {
   if (!snapshot.lookalike || !snapshot.profile.config.checks.includes('lookalike')) return {};
   const targets = await tx

@@ -90,6 +90,7 @@ const profiles = {
 const jobOf = (overrides: Partial<ScanJob> = {}): ScanJob => ({
   id: JOB_ID,
   jobType: 'scan',
+  perimeterTarget: null,
   profile: 'passive',
   domain: { id: DOMAIN_ID, fqdn: 'example.com' },
   status: 'queued',

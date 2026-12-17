@@ -176,6 +176,7 @@ export const httpObservationSchema = z.strictObject({
   url: z.string().max(2048),
   ipAddress: ipAddressSchema,
   statusCode: z.int().min(100).max(599).nullable(),
+  // Perimeter probes may add `evidence.title` (page title, at most 200 characters); free-form, documented only.
   /** Last URL reached after validated redirects (or the stopping point if a hop was refused). */
   finalUrl: z.string().max(2048).nullable(),
   redirectCount: z.int().min(0).max(10),
@@ -194,6 +195,24 @@ export const portObservationSchema = z.strictObject({
   service: z.string().max(100).nullable(),
 });
 export type PortObservation = z.infer<typeof portObservationSchema>;
+
+/**
+ * Perimeter full-sweep summary for one address: counts only (the open ports are `port` observations).
+ * `synProxySuspected` marks a firewall answering every port as open; such a sweep is never trusted.
+ */
+export const portSweepObservationSchema = z.strictObject({
+  kind: z.literal('port_sweep'),
+  ...observationBase,
+  ipAddress: ipAddressSchema,
+  protocol: z.literal('tcp'),
+  portFrom: z.int().min(1).max(65535),
+  portTo: z.int().min(1).max(65535),
+  open: z.int().min(0),
+  closed: z.int().min(0),
+  filtered: z.int().min(0),
+  synProxySuspected: z.boolean(),
+});
+export type PortSweepObservation = z.infer<typeof portSweepObservationSchema>;
 
 /** How a lookalike candidate was generated (`generateLookalikes`). */
 export const LOOKALIKE_TECHNIQUES = [
@@ -263,6 +282,7 @@ export const observationSchema = z.discriminatedUnion('kind', [
   tlsObservationSchema,
   httpObservationSchema,
   portObservationSchema,
+  portSweepObservationSchema,
   lookalikeObservationSchema,
   networkObservationSchema,
 ]);
