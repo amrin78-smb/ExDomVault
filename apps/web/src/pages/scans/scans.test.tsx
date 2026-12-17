@@ -35,7 +35,7 @@ const job = (overrides: Partial<ScanJob> = {}): ScanJob => ({
   ...overrides,
 });
 
-const passiveConfig = {
+const passiveConfig: ScanProfile['config'] = {
   active: false,
   checks: ['dns', 'rdap'],
   tcpPorts: [],
@@ -43,7 +43,7 @@ const passiveConfig = {
   concurrency: 4,
   ratePerSecond: 5,
   maxTargets: 50,
-} satisfies ScanProfile['config'];
+};
 
 const detail = (j: ScanJob) => ({
   job: j,

@@ -21,8 +21,20 @@ Updated by Claude at the end of every milestone. Newest entries at the top of ea
 | 13  | UI redesign and inventory views             | done   | Deployed 2026-10-26 (`b922bd30`)        |
 | 14  | Remediation SLAs, reports, score, changes   | done   | Built; not yet deployed                 |
 | 15  | Lookalikes, takeover, email, discovery      | done   | Built; not yet deployed                 |
+| -   | Perimeter IP scanning (2026-12-17)          | done   | Built; migration 0010 + deploy pending  |
 
 ## Decisions log
+
+- 2026-12-17 — **Perimeter IP scanning (design: docs/superpowers/specs/2026-12-17-perimeter-ip-scanning-design.md):**
+  - Scope: targets lie inside an active approved network (checked at creation, scheduling, claim, heartbeat, ingestion); IPv4 /24 or smaller, IPv6 /128 only (IPv6 ranges and UDP out of scope); public unicast only; CIDRs with host bits set are rejected. Perimeter profiles are hidden from `/scan-profiles` and refused for domain scans.
+  - Full sweep rate 100 probes/s (owner, 2026-12-17): profile `ratePerSecond: 10` becomes Nmap `--max-rate 100`, parallelism 4, concurrency 1; quick scans keep rate 1. Nmap argv only from the fixed template plus `-p 1-65535` and the two-stage split. Stage-1 output cap 16 MB for sweeps.
+  - Rules for perimeter jobs: EXP-001/002 v2, PERIM-001/002, SOFT-001/002, HTTP-005, TLS-001/003/004 (HTTP/TLS rules also run on `perimeter_web`); all others domain-only. EXP-002 v2 matches by positively identified service on any port (also for domains); WinRM 5985/5986 added to the exposure policy.
+  - Sweeps upload only open ports plus one `port_sweep` summary per address; more than 512 open ports means SYN proxy suspected, no per-port results, PERIM-002.
+  - Reliability: an address is unreliable (PERIM-002, nothing resolved) if SYN proxy is suspected, or it had open ports before and now none answer open and none closed; addresses with no prior opens and all filtered are fine and count as an EXP-001 baseline. Baselines use the latest trusted sweep per IP (plus later quick scans); blocked sweeps and all-filtered quick scans do not reset the baseline.
+  - Known limitation: an IPS that starts blocking mid-sweep while some previously open ports still answer is not detected; a sweep stopped by Nmap's host timeout is recorded `partial` and never resolves anything; a sweep killed on wall-clock produces no summary.
+  - Domain scans skip TCP port checks for addresses in enabled perimeter targets that are currently covered by an approved network; creating or enabling a target resolves existing domain EXP-001/002 findings on its addresses with reason `superseded_by_perimeter`.
+  - Schedule: quick scan daily; weekly full sweep with each address on weekday `fnv1a32(ip) % 7` (UTC). If the previous full job of that target is still active, that day's share is skipped (limitation).
+  - No software-inventory rows for perimeter jobs (SOFT findings still raised); change feed and attack-surface stay domain-only; `asset_owner` sees no perimeter findings (no asset) but can read perimeter pages; manual perimeter scans are not subject to scan quotas (one active job per target + profile). No email/Slack notifications.
 
 - 2026-12-14 — **NVD rejected API key:** NVD answers an unknown CVE with 200 and no results, but refuses a request carrying an invalid/expired key with HTTP 404 ("Invalid apiKey"). The sync recorded that 404 as `not_found`, permanently, with no visible error. Now a 404 is never "not found": with a key the run records `nvd_api_key_rejected` (Settings → Intelligence feeds / System health) and continues keyless at the public rate and batch size; a keyless 404 stops the batch (`nvd_request_refused`) without marking any CVE. The production `NVD_API_KEY` secret was found rejected on 2026-12-14 (operator: request a new key and replace the secret).
 - 2026-12-14 — **ASP.NET / NemesIIS (CVE-2026-142748):** CISA files classic ASP.NET flaws under ".NET Framework", which no catalogue product matched, so the CVE (KEV 2026-12-09) never reached the Vulnerabilities page although five IIS hosts send `X-Powered-By: ASP.NET`. Added catalogue product `aspnet` (pattern `asp.net`, KEV alias `.net framework` — ASP.NET Core deliberately not matched, CPE `microsoft:.net_framework`) with the new flag `patchLevelHidden`: ASP.NET never discloses a version or patch level, so SOFT-002 (now v2) matches every ASP.NET sighting against KEV entries for the product added within the last 365 days (`PATCH_LEVEL_HIDDEN_WINDOW_DAYS`), confidence low, NVD ranges not needed, never auto-resolved (patch not observable; record verified updates as accepted risk with a review date). One matcher, `knownExploitedMatches`, now serves SOFT-002, the software list/summary, GET /vulnerabilities (now takes the request clock) and search. The KEV sync stores its validators under a signature of the catalogue aliases (`<sig> <etag>` in `intel_feeds.etag`), so a catalogue change forces one full download instead of a `304` that would hide the new product's rows until CISA's next release.
@@ -189,6 +201,8 @@ _Things only the owner can do (Cloudflare account, Neon project, Access app, sec
 - [x] ~~Bump certifi to 2026.10.19~~ — done 2026-11-09 (late: CI security scan failed from 3 Nov), together with dnspython 2.9.0 (CVE-2026-114605, crafted DNS name decompression CPU use). Reinstall the worker on the host to apply.
 - [ ] Rotate the Access service-token secret shown in a screenshot on 2026-10-23.
 
+- [ ] **Perimeter IP scanning rollout** (owner approval for each): scan worker reinstall + `EXDV_PROFILES`, migration 0010 on production, deploy, firewall allowlist of the scan host IP. Order and commands: docs/deployment.md.
+
 ## Future enhancements (owner requests)
 
 - **Exposed software / vulnerability monitoring** (asked 2026-10-22, re CSA alert AL-2026-151 "PHP2Shell", CVE-2026-109618/-109619). Approach agreed in principle, not scheduled: the worker records product/version fingerprints it already sees (HTTP `Server`/`X-Powered-By`, cookies, TLS, limited service identification) with confidence levels (M5–6); deterministic rules for EOL versions, version disclosure and advisory matches reported as "possibly affected — verify" (M7); feed data (CISA KEV + a web-stack CVE/EOL feed, ideally published by nocvault-eol, which already serves Ed25519-signed EOL and firewall-CVE feeds) after M11. Caveats: distro backports keep old version strings, hidden banners mean "unknown" never "not affected", no exploit or vulnerability probing.
@@ -220,6 +234,16 @@ _Things only the owner can do (Cloudflare account, Neon project, Access app, sec
 ## Session log
 
 _Per milestone: files changed, checks run (with real results), limitations, next step._
+
+### Perimeter IP scanning - 2026-12-17
+
+**Built (commits 9647b33..c78716a):** shared contracts (snapshot union, `port_sweep`, perimeter API schemas); migration `0010_perimeter_scanning`; rules (`packages/rules`: perimeter subjects, EXP v2, PERIM-001/002); Python worker (`perimeter.py`, `perimeter_web.py`, two-stage sweep, `port_checks.py`); API `/api/v1/perimeter` (groups, targets, expected ports); job creation, weekly rotation, claim/ingest rules, domain exclusion; evaluation; findings/dashboard/reports/search/exports; UI (Perimeter overview and target pages, scan now, expected ports). Docs: advisory-rules, api-specification, scan-safety, worker-protocol, database-schema, architecture, threat-model, deployment, troubleshooting.
+
+**Checks:** see the verification block below (filled in at hand-off).
+
+**Limitations:** see the 2026-12-17 decision above (mid-sweep IPS blocking, partial/killed sweeps, skipped weekly share while a sweep is active).
+
+**Next / owner approvals needed:** (1) reinstall/restart the scan worker with `perimeter_quick,perimeter_full` in `EXDV_PROFILES`; (2) apply migration 0010 to production; (3) `npm run build` and `wrangler deploy`; (4) allowlist the scan host IP on each firewall IPS/DoS policy and notify the firewall team. See docs/deployment.md.
 
 ### Vulnerability drill-down and Neon retirement — 2026-11-02
 

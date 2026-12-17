@@ -89,6 +89,32 @@ penalising the CVE.
 2026-10-23). If it is set and still rate-limited, check that the key is valid (NVD revokes unused keys)
 and that nothing else uses it. NVD catches up over the following cron runs.
 
+## Perimeter scans
+
+### PERIM-002 "Perimeter scan possibly blocked or distorted by the firewall"
+
+**Meaning:** the scan result for that address cannot be trusted, so nothing was resolved and no
+absence was recorded. Causes: (a) a SYN proxy or tarpit answers every port as open (more than 512 open
+ports; per-port results are discarded); (b) an address that had open ports before now shows none open
+and none closed, which looks like an IPS dropping the scan; (c) a sweep stopped by the Nmap host
+timeout is stored `partial`.
+
+**Fix:** allowlist the scan host's public IP on the firewall's IPS/DoS policy (and exempt it from SYN
+proxy/flood protection), then run **Scan now** on the target. The finding resolves after a later
+reliable sweep. Addresses that never had an open port and are all filtered are normal and do not raise it.
+
+### Target shows "Not covered - scans paused"
+
+The target's CIDR is no longer inside an active approved network (revoked, expired or changed).
+Re-approve the range under Settings -> Approved networks; scans resume automatically, and nothing is
+resolved while paused.
+
+### Perimeter jobs stay queued
+
+The worker must list `perimeter_quick` / `perimeter_full` in `EXDV_PROFILES` and have active scanning
+enabled (`exdv_run --check-config`). Only one job per target and profile is active at a time; if the
+previous weekly sweep is still running, that day's share of addresses is skipped.
+
 ## Application (Cloudflare Worker)
 
 ### `503` / error 1102 "Worker exceeded resource limits"

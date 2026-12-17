@@ -355,6 +355,22 @@ stop at their next heartbeat; passive monitoring is unaffected. Active checks al
 own switch (`EXDV_ACTIVE_SCANNING_ENABLED=true`, [home-worker-setup.md §15](home-worker-setup.md#15-enabling-active-scanning)).
 Port probes (`standard`/`deep`) only reach networks approved in **Settings → Approved networks**.
 
+### Perimeter IP scanning rollout (built 2026-12-17, not yet deployed)
+
+Needs the owner's approval for each step. Order matters:
+
+1. **Scan worker first.** On the scan host: `git pull && npm run worker:install` (or `sudo bash worker/deploy/install.sh`),
+   add `perimeter_quick,perimeter_full` to `EXDV_PROFILES` in `/etc/exdomainvault/worker.env`
+   (placeholder in `worker/.env.example`), `--check-config`, restart the service. An updated worker
+   refuses unknown snapshot kinds safely, so it can run before the server knows about perimeter jobs.
+2. **Migration `0010_perimeter_scanning`** to production (`ALLOW_PRODUCTION_MIGRATION=yes npm run db:migrate`
+   after the recovery point in step 2 above).
+3. **Deploy:** `npm run build` then `cd apps/web && npx wrangler deploy`.
+4. **Firewalls.** Allowlist the scan host's public IP on each firewall's IPS/DoS policy and tell the
+   firewall team before the first sweep (the full sweep sends up to 100 probes/s per address).
+   Without this the IPS may block the scan; PERIM-002 then reports it.
+5. Add the ranges under Settings -> Approved networks, then create targets under Perimeter.
+
 ### Registering the home worker
 
 Full procedure: [home-worker-setup.md](home-worker-setup.md) (key generation, **Settings → Scanning
@@ -397,3 +413,4 @@ Milestone 12 (production hardening) adds the worker-outage check, retention, `GE
 | `0005_finding_lifecycle`    | Milestone 8   | `finding_comments` (append-only for the app role)    |
 | `0006_asset_discovery`      | Milestone 9   | asset decisions, discovery profile                   |
 | `0007_software_intel`       | Milestone 11  | software inventory, EOL cycles, advisories, feeds    |
+| `0010_perimeter_scanning`   | Not yet       | perimeter targets, port sweeps, finding subject      |

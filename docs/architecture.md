@@ -71,6 +71,22 @@ content type and a body limit in bytes enforced — 300 KB for user requests, 1 
   SHA-256 digest of the file; confirm re-validates and inserts valid rows in one transaction.
 - Every change writes its audit record in the same transaction (`domain.*` actions).
 
+## Perimeter IP scanning
+
+A second scan subject next to domains: IP ranges (`perimeter_targets`, grouped in `perimeter_groups`)
+inside **active approved networks** (`approved_networks`), scanned without any domain. API in
+`routes/perimeter.ts` / `services/perimeter.ts` (targets, groups, expected ports), job creation and the
+weekly sweep rotation in `services/perimeter-scans.ts`, evaluation in `services/evaluation.ts`
+(findings carry `perimeter_target_id` instead of `domain_id`). Jobs have `job_type = perimeter` and a
+snapshot `kind: "perimeter"`; the worker runs `perimeter_quick` (daily, curated ports) or
+`perimeter_full` (weekly, ports 1-65535 in two Nmap stages) and uploads open ports plus one
+`port_sweep` summary per address. Rules for these jobs: EXP-001/002 v2, PERIM-001/002, SOFT-001/002,
+HTTP-005, TLS-001/003/004 (`packages/rules`). Coverage is re-checked at creation, scheduling, claim,
+heartbeat and ingestion; a target whose network is revoked or expired shows "Not covered - scans
+paused". Domain scans skip TCP port checks for addresses in covered perimeter targets. Change feed and
+attack-surface stay domain-only. Safety details: [`scan-safety.md`](scan-safety.md#perimeter-ip-scanning);
+protocol: [`worker-protocol.md`](worker-protocol.md).
+
 ## Authentication and authorisation
 
 - `worker/auth/types.ts` — the replaceable `AuthProvider` interface (`authenticate(request) → identity`).
