@@ -7,7 +7,7 @@ import {
   isProhibitedAddress,
   parseCidr,
 } from '@exdomainvault/shared/net';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, max, or } from 'drizzle-orm';
 import { firstRow } from '../lib/db.ts';
 import { ApiError } from '../lib/errors.ts';
 import { errorFields, type Logger } from '../lib/logger.ts';
@@ -17,7 +17,7 @@ import { activeNetworkCidrs } from './networks.ts';
 import { coveringNetwork } from './perimeter.ts';
 import { getProfile, type ScanPolicy } from './scans.ts';
 
-const { perimeterTargets, scanJobs, scanJobTargets } = schema;
+const { perimeterTargets, portSweepObservations, scanJobs, scanJobTargets } = schema;
 
 /** User-requested perimeter scans: behind domain scans (100) and alongside passive monitoring. */
 export const PERIMETER_MANUAL_PRIORITY = 200;
@@ -27,6 +27,11 @@ export const PERIMETER_SCHEDULE_PRIORITY = 230;
 export const PERIMETER_SCHEDULE_BATCH = 30;
 /** A target gets at most one quick job, and one full-sweep share, within this window. */
 const PERIMETER_INTERVAL_HOURS = 23;
+/**
+ * Controller Ruling 19: an address whose latest successful sweep is older than this (or that was
+ * never swept, once the target is this old) missed its weekday share and is carried forward.
+ */
+const PERIMETER_CARRY_FORWARD_DAYS = 8;
 
 const PROFILE_OF: Record<PerimeterScanMode, string> = {
   quick: 'perimeter_quick',
@@ -202,8 +207,10 @@ export async function createPerimeterScan(
  * Cron step `perimeter_jobs_scheduled`. For each enabled target an active approved network covers:
  * a quick job unless one was created in the last 23 hours, and the full-sweep share of today's UTC
  * weekday (addresses whose `fullSweepWeekday` is today) unless a full job was created in the last
- * 23 hours. Every address therefore gets one full sweep per 7 days. Nothing runs with the kill
- * switch off. At most `PERIMETER_SCHEDULE_BATCH` targets per run; each job is created (and
+ * 23 hours. Every address therefore gets one full sweep per 7 days. A share that is skipped (a
+ * full job still active or created in the window) is logged, and carried forward: the scheduled
+ * full job also includes every address whose latest successful sweep is older than 8 days (or that
+ * was never swept, once the target is older than 8 days). Nothing runs with the kill switch off. At most `PERIMETER_SCHEDULE_BATCH` targets per run; each job is created (and
  * re-checked under the target lock) by `createPerimeterScan`, so a duplicate becomes a skip.
  */
 export async function schedulePerimeterScans(
@@ -214,7 +221,11 @@ export async function schedulePerimeterScans(
 ): Promise<number> {
   if (!policy.activeScanningEnabled) return 0;
   const targets = await db
-    .select({ id: perimeterTargets.id, cidr: perimeterTargets.cidr })
+    .select({
+      id: perimeterTargets.id,
+      cidr: perimeterTargets.cidr,
+      createdAt: perimeterTargets.createdAt,
+    })
     .from(perimeterTargets)
     .where(eq(perimeterTargets.enabled, true))
     .orderBy(asc(perimeterTargets.createdAt), asc(perimeterTargets.id));
@@ -246,13 +257,33 @@ export async function schedulePerimeterScans(
     const items: Work[] = [];
     if (!busy.has(`${target.id}:${PROFILE_OF.quick}`))
       items.push({ targetId: target.id, mode: 'quick' });
-    if (!busy.has(`${target.id}:${PROFILE_OF.full}`)) {
-      const share = perimeterAddresses(cidr).filter((ip) => fullSweepWeekday(ip) === weekday);
-      if (share.length > 0) items.push({ targetId: target.id, mode: 'full', addresses: share });
+    const all = perimeterAddresses(cidr);
+    const share = all.filter((ip) => fullSweepWeekday(ip) === weekday);
+    const fullBusy = busy.has(`${target.id}:${PROFILE_OF.full}`);
+    if (fullBusy && share.length > 0) {
+      logger?.info('perimeter_full_share_skipped', {
+        targetId: target.id,
+        weekday,
+        addresses: share.length,
+        reason: 'full_job_active_or_recent',
+      });
+    }
+    // Coverage is re-checked under the target lock; this pre-check keeps uncovered targets out of the batch.
+    if (items.length === 0 && fullBusy) continue;
+    if (!(await coveringNetwork(db, cidr, now))) continue;
+    if (!fullBusy) {
+      const overdue = await overdueAddresses(db, target, all, now);
+      const today = new Set(share);
+      const addresses = all.filter((ip) => today.has(ip) || overdue.has(ip));
+      if (overdue.size > 0) {
+        logger?.info('perimeter_full_share_carried_forward', {
+          targetId: target.id,
+          addresses: [...overdue].filter((ip) => !today.has(ip)).length,
+        });
+      }
+      if (addresses.length > 0) items.push({ targetId: target.id, mode: 'full', addresses });
     }
     if (items.length === 0) continue;
-    // Coverage is re-checked under the target lock; this pre-check keeps uncovered targets out of the batch.
-    if (!(await coveringNetwork(db, cidr, now))) continue;
     considered += 1;
     work.push(...items);
   }
@@ -283,6 +314,36 @@ export async function schedulePerimeterScans(
     }
   }
   return created;
+}
+
+/**
+ * Addresses of a target that missed their weekly sweep (Ruling 19): the latest successful
+ * `port_sweep` is older than {@link PERIMETER_CARRY_FORWARD_DAYS} days, or there is none and the
+ * target itself is older than that. (Addresses in an active full job never get here: an active
+ * full job makes the target's full share busy.)
+ */
+async function overdueAddresses(
+  db: Database,
+  target: { id: string; createdAt: Date },
+  all: readonly string[],
+  now: Date,
+): Promise<Set<string>> {
+  const cutoff = new Date(now.getTime() - PERIMETER_CARRY_FORWARD_DAYS * 86_400_000);
+  const sw = portSweepObservations;
+  const rows = await db
+    .select({ ip: sw.ipAddress, last: max(sw.observedAt) })
+    .from(sw)
+    .innerJoin(scanJobs, eq(scanJobs.id, sw.scanJobId))
+    .where(and(eq(scanJobs.perimeterTargetId, target.id), eq(sw.resultStatus, 'success')))
+    .groupBy(sw.ipAddress);
+  const last = new Map(rows.map((r) => [canonicalIp(r.ip) ?? r.ip, r.last]));
+  const targetOld = target.createdAt < cutoff;
+  const out = new Set<string>();
+  for (const ip of all) {
+    const seen = last.get(ip);
+    if (seen ? seen < cutoff : targetOld) out.add(ip);
+  }
+  return out;
 }
 
 /**

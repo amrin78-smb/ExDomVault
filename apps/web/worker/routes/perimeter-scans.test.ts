@@ -482,6 +482,91 @@ describe('schedulePerimeterScans', () => {
     expect(new Set(swept.keys())).toEqual(new Set(perimeterAddresses('8.8.8.0/25')));
   });
 
+  describe('carry-forward of missed weekday shares (Ruling 19)', () => {
+    const DAY = 86_400_000;
+    async function pastSweeps(targetId: string, sweeps: [ip: string, daysAgo: number][]) {
+      const [job] = await t.db
+        .insert(schema.scanJobs)
+        .values({
+          jobType: 'perimeter',
+          profile: 'perimeter_full',
+          perimeterTargetId: targetId,
+          status: 'succeeded',
+          completedAt: new Date(clock.getTime() - DAY),
+          createdAt: new Date(clock.getTime() - 30 * DAY),
+          scopeSnapshot: { version: 1, kind: 'perimeter' },
+        })
+        .returning();
+      let n = 0;
+      for (const [ip, daysAgo] of sweeps) {
+        await t.db.insert(schema.portSweepObservations).values({
+          resultId: `carry-${n++}`,
+          scanJobId: job!.id,
+          observedAt: new Date(clock.getTime() - daysAgo * DAY),
+          checker: 'port_sweep',
+          checkerVersion: '0.3.0',
+          resultStatus: 'success',
+          ipAddress: ip,
+          portFrom: 1,
+          portTo: 65535,
+          open: 0,
+          closed: 1,
+          filtered: 65534,
+        });
+      }
+    }
+    const fullAddresses = async () => {
+      const [full] = await t.db
+        .select()
+        .from(schema.scanJobs)
+        .where(
+          and(eq(schema.scanJobs.profile, 'perimeter_full'), eq(schema.scanJobs.status, 'queued')),
+        );
+      return (full?.scopeSnapshot as { addresses: string[] } | undefined)?.addresses ?? [];
+    };
+
+    it("adds addresses not swept for over 8 days to today's share", async () => {
+      await approve();
+      const id = await makeTarget('8.8.8.0/29');
+      await t.db
+        .update(schema.perimeterTargets)
+        .set({ createdAt: new Date(clock.getTime() - 20 * DAY) })
+        .where(eq(schema.perimeterTargets.id, id));
+      const all = perimeterAddresses('8.8.8.0/29');
+      const today = all.filter((a) => fullSweepWeekday(a) === clock.getUTCDay());
+      const others = all.filter((a) => fullSweepWeekday(a) !== clock.getUTCDay());
+      expect(others.length).toBeGreaterThanOrEqual(3);
+      const [stale, never, fresh, ...rest] = others;
+      // stale: last swept 9 days ago; never: no sweep at all; fresh and the rest: 3 days ago.
+      await pastSweeps(id, [
+        [stale!, 9],
+        [fresh!, 3],
+        ...rest.map((ip): [string, number] => [ip, 3]),
+        ...today.map((ip): [string, number] => [ip, 7]),
+      ]);
+      expect(await schedulePerimeterScans(t.db, clock, POLICY_ON)).toBe(2);
+      expect(new Set(await fullAddresses())).toEqual(new Set([...today, stale!, never!]));
+    });
+
+    it('a young target carries nothing forward; a skipped share is logged', async () => {
+      await approve();
+      const id = await makeTarget('8.8.8.0/29');
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const today = perimeterAddresses('8.8.8.0/29').filter(
+        (a) => fullSweepWeekday(a) === clock.getUTCDay(),
+      );
+      await schedulePerimeterScans(t.db, clock, POLICY_ON, logger as never);
+      expect(new Set(await fullAddresses())).toEqual(new Set(today));
+      // The full job is still queued: tomorrow's share is skipped and logged.
+      clock = new Date(clock.getTime() + DAY);
+      await schedulePerimeterScans(t.db, clock, POLICY_ON, logger as never);
+      expect(logger.info).toHaveBeenCalledWith(
+        'perimeter_full_share_skipped',
+        expect.objectContaining({ targetId: id, reason: 'full_job_active_or_recent' }),
+      );
+    });
+  });
+
   it('skips disabled and uncovered targets, and does nothing with the kill switch off', async () => {
     const net = await approve();
     const id = await makeTarget('8.8.8.10');
