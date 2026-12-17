@@ -102,7 +102,7 @@ and none closed, which looks like an IPS dropping the scan.
 A sweep stopped by the Nmap host timeout does **not** raise PERIM-002 (its open ports are never judged by the quick-scan tarpit checks; only a suspected SYN proxy does): its summary is stored `partial`,
 shown as **Timed out / partial** in the target's sweep history, proves nothing closed (no finding is
 resolved by it) and does not count as the target's "Last full sweep". If every sweep of an address
-times out, it is re-swept at most once per 8 days (not carried forward daily); see the manual full-sweep check in [deployment.md](deployment.md) (perimeter rollout).
+times out, it is still swept on its weekday and is carried forward only once its latest attempt is more than 8 days old, never back to back; a timed-out sweep never resolves PERIM-002 or any other finding. Limitation: a sweep killed on the wall-clock limit leaves no summary, so that address counts as "never swept" and sorts first among carried-forward addresses (several such addresses can use every carry slot); see the manual full-sweep check in [deployment.md](deployment.md) (perimeter rollout).
 
 **Fix:** allowlist the scan host's public IP on the firewall's IPS/DoS policy (and exempt it from SYN
 proxy/flood protection), then run **Scan now** on the target. The finding resolves after a later

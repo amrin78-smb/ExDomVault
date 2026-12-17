@@ -455,6 +455,53 @@ describe('scan reliability', () => {
         expect(sweptAbsent(i)).toEqual([]);
       });
 
+      const resolutionsOf = (i: EvaluationInput) =>
+        evaluate(i, RULES).resolutions.map((r) => `${r.ruleId}|${r.component}`);
+
+      it('(a) partial sweep, open=0, previously open port: resolves nothing (PERIM-002 stays)', () => {
+        const i = pinput(
+          { portSweeps: [partialSweep({ open: 0, closed: 0, filtered: 30000 })] },
+          { ports: [openPort(IP4, 443, 'https')] },
+        );
+        expect(resolutionsOf(i)).toEqual([]);
+      });
+
+      it('(b) partial sweep with open ports: resolves nothing, PERIM-002 included', () => {
+        const i = pinput(
+          { ports: [openPort(IP4, 443, 'https')], portSweeps: [partialSweep({ open: 1 })] },
+          { ports: [openPort(IP4, 443, 'https'), openPort(IP4, 8080, 'http')] },
+        );
+        expect(resolutionsOf(i)).toEqual([]);
+      });
+
+      it('a partial sweep resolves nothing in any rule (EXP-001/002, PERIM-001/002)', () => {
+        const i = pinput(
+          {
+            ports: [openPort(IP4, 80, 'http')],
+            portSweeps: [partialSweep({ open: 1, closed: 5 })],
+          },
+          {
+            ports: [openPort(IP4, 80, 'http'), openPort(IP4, 3389, 'ms-wbt-server')],
+            portSweeps: [sweep({ open: 2 })],
+          },
+        );
+        expect(resolutionsOf(i)).toEqual([]);
+      });
+
+      it('a previous partial sweep that suspected a SYN proxy flags the quick scan (M1)', () => {
+        const i = pinput(
+          { ports: [openPort(IP4, 443), portState(IP4, 80, 'closed')] },
+          {
+            portSweeps: [
+              portSweep({ ipAddress: IP4, synProxySuspected: true }, { status: 'partial' }),
+            ],
+          },
+        );
+        expect(perim002.evaluate(i).findings.map((f) => f.evidence['reason'])).toEqual([
+          'previous_sweep_syn_proxy_suspected',
+        ]);
+      });
+
       it('a partial sweep that suspected a SYN proxy is unreliable (syn_proxy_suspected)', () => {
         const i = pinput({
           ports: OPEN.map(unidentified),

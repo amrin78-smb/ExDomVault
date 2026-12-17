@@ -250,10 +250,16 @@ export const perim002: Rule = {
       });
     }
 
+    // Resolution evidence: successful sweeps, or quick-scan ports of addresses with no current
+    // port_sweep of ANY status. A partial (timed-out) sweep resolves nothing, even though its
+    // stage-1 open ports are stored `success`; `sweeps` keeps it for evidence display only.
+    const sweptAny = new Set(sweeps.keys());
     const withEvidence = new Set<string>([
-      ...sweeps.keys(),
+      ...input.current.portSweeps
+        .filter((s) => s.resultStatus === 'success')
+        .map((s) => normalizeIp(s.ipAddress)),
       ...input.current.ports
-        .filter((p) => p.resultStatus === 'success')
+        .filter((p) => p.resultStatus === 'success' && !sweptAny.has(normalizeIp(p.ipAddress)))
         .map((p) => normalizeIp(p.ipAddress)),
     ]);
     const checked: CheckedComponent[] = [];

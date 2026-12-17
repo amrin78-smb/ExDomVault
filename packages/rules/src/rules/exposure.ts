@@ -144,8 +144,9 @@ export function unreliableReasons(input: EvaluationInput): Map<string, Unreliabl
     }
   }
 
+  // A timed-out previous sweep that suspected a SYN proxy counts too (it is stored `partial`).
   const prevSynProxy = new Set(
-    successful(input.previous.portSweeps)
+    input.previous.portSweeps
       .filter((s) => s.synProxySuspected)
       .map((s) => normalizeIp(s.ipAddress)),
   );
