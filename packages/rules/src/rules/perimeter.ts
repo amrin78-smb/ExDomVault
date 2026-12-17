@@ -191,7 +191,7 @@ export const perim002: Rule = {
   evidenceRequirements:
     'Successful `port_sweep` summaries (full sweep) or `port` observations (quick scan) of the current job, and the open ports of the previous scan of the same address.',
   detection:
-    'A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before; or (quick scan) at least 90% of 10 or more listed ports answered open and none was positively identified as a service (a tarpit); or (quick scan) the latest full sweep of the address suspected a SYN proxy. An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.',
+    'A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open; also when the sweep timed out); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before; or (quick scan) at least 90% of 10 or more listed ports answered open and none was positively identified as a service (a tarpit); or (quick scan) the latest full sweep of the address suspected a SYN proxy. The quick-scan checks apply only to addresses without a full sweep in the job (a timed-out sweep is never treated as a quick scan). An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.',
   resolution:
     'A later successful scan of the address that looks normal (a previously open port still open, or a port answering closed, and no SYN proxy suspected). A quick scan never resolves it while the latest full sweep of the address suspected a SYN proxy.',
   evaluate(input) {
@@ -200,7 +200,7 @@ export const perim002: Rule = {
     const unreliable = new Set(reasons.keys());
     const sweeps = new Map<string, PortSweepObservation>();
     for (const s of input.current.portSweeps) {
-      if (s.resultStatus === 'success') sweeps.set(normalizeIp(s.ipAddress), s);
+      sweeps.set(normalizeIp(s.ipAddress), s);
     }
     const prevOpen = new Map<string, number[]>();
     for (const p of input.previous.ports) {

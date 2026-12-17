@@ -105,7 +105,9 @@ export const QUICK_ALL_OPEN_RATIO = 0.9;
  * - With a successful sweep: SYN proxy suspected; or the address had open ports in the swept range
  *   before, none of them is open now and no port answered closed (RST). An address that never had
  *   an open port and shows nothing now is simply unused (a /25 with nothing behind most addresses).
- * - Without a sweep (quick scan), any of:
+ * - A `partial` (timed-out) sweep never resolves anything and is not a quick scan; it is
+ *   unreliable only when it suspected a SYN proxy.
+ * - Without any sweep (quick scan), any of:
  *   - the latest previous full sweep of the address suspected a SYN proxy (the loader passes such a
  *     sweep in `previous.portSweeps` only when it is the latest one);
  *   - at least {@link QUICK_ALL_OPEN_RATIO} of the listed ports (≥ {@link QUICK_ALL_OPEN_MIN_PORTS})
@@ -116,11 +118,21 @@ export function unreliableReasons(input: EvaluationInput): Map<string, Unreliabl
   const prevOpen = openByIp(input.previous.ports);
   const curOpen = openByIp(input.current.ports);
   const out = new Map<string, UnreliableReason>();
+  // Addresses with a current port_sweep of ANY status: they are not quick scans (Ruling 20). A full
+  // sweep stopped by the host timeout uploads a `partial` summary plus its stage-1 open ports
+  // (mostly unidentified); the quick-scan heuristics must not read those as a tarpit.
   const swept = new Set<string>();
+  for (const s of input.current.portSweeps) swept.add(normalizeIp(s.ipAddress));
+  // A partial sweep proves nothing absent, but a SYN proxy distorts it too: when it suspected one
+  // the address is unreliable (decision: yes, `syn_proxy_suspected`).
+  for (const s of input.current.portSweeps) {
+    if (s.resultStatus !== 'success' && s.synProxySuspected) {
+      out.set(normalizeIp(s.ipAddress), 'syn_proxy_suspected');
+    }
+  }
 
   for (const s of successful(input.current.portSweeps)) {
     const ip = normalizeIp(s.ipAddress);
-    swept.add(ip);
     if (s.synProxySuspected) {
       out.set(ip, 'syn_proxy_suspected');
       continue;

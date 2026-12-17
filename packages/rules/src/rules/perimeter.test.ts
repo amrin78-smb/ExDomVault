@@ -417,6 +417,56 @@ describe('scan reliability', () => {
       expect(unreliableAddresses(pinput({ ports })).size).toBe(0);
     });
 
+    describe('timed-out (partial) full sweeps are not quick scans (Ruling 20)', () => {
+      const OPEN = [22, 80, 443, 5432, 6379, 8080, 8443, 9200, 10250, 27017, 11211];
+      const unidentified = (p: number) =>
+        port(
+          { ipAddress: IP4, port: p, state: 'open', service: null },
+          { evidence: { serviceIdentification: 'failed' } },
+        );
+      const rdp = openPort(IP4, 3389, 'ms-wbt-server', {
+        method: 'nmap-sT',
+        serviceMethod: 'probed',
+        product: 'Microsoft Terminal Services',
+      });
+      const partialSweep = (fields: Partial<PortSweepObservation> = {}) =>
+        portSweep({ ipAddress: IP4, open: 12, closed: 0, ...fields }, { status: 'partial' });
+
+      it('>=10 unidentified open ports + identified RDP: no PERIM-002, EXP-002 raised', () => {
+        const i = pinput({
+          ports: [...OPEN.map(unidentified), rdp],
+          portSweeps: [partialSweep()],
+        });
+        expect(unreliableAddresses(i).size).toBe(0);
+        expect(perim002.evaluate(i).findings).toEqual([]);
+        expect(exp002.evaluate(i).findings.map((f) => f.component)).toContain('203.0.113.10:3389');
+      });
+
+      it('without any identified service it is still not a quick scan', () => {
+        const i = pinput({ ports: OPEN.map(unidentified), portSweeps: [partialSweep()] });
+        expect(unreliableAddresses(i).size).toBe(0);
+      });
+
+      it('never resolves a previously open port', () => {
+        const i = pinput(
+          { ports: [openPort(IP4, 443)], portSweeps: [partialSweep({ open: 1 })] },
+          { ports: [openPort(IP4, 443), openPort(IP4, 8080)] },
+        );
+        expect(sweptAbsent(i)).toEqual([]);
+      });
+
+      it('a partial sweep that suspected a SYN proxy is unreliable (syn_proxy_suspected)', () => {
+        const i = pinput({
+          ports: OPEN.map(unidentified),
+          portSweeps: [partialSweep({ synProxySuspected: true })],
+        });
+        expect(unreliableAddresses(i).has(IP4)).toBe(true);
+        expect(perim002.evaluate(i).findings.map((f) => f.evidence['reason'])).toEqual([
+          'syn_proxy_suspected',
+        ]);
+      });
+    });
+
     it('latest previous sweep suspected a SYN proxy → the quick scan is unreliable too', () => {
       const ports = [openPort(IP4, 443), portState(IP4, 80, 'closed')];
       const i = pinput(
