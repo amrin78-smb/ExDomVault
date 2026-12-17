@@ -113,7 +113,7 @@ pointing at it, or a NAT'd port nobody published in DNS, is never scanned.
   decision 2026-12-17; the existing `--max-rate` ceiling — today's `standard` profile runs at 10/s,
   which would make a full cycle ~5 weeks). Profile `ratePerSecond: 10` → `--max-rate 100`.
   Quick scans keep the gentle standard-profile rate. **Two stages**: stage 1 sweep without `-sV`; stage 2 `-sV
-  --version-light` + HTTP/TLS checks only on the ports found open. Per-address host timeout sized
+--version-light` + HTTP/TLS checks only on the ports found open. Per-address host timeout sized
   for a full sweep (~15 min) + margin.
 - Worker: the port-list validator currently caps the list length; perimeter_full uses a validated
   range form (`1-65535`) in the fixed argv template instead of an enumerated list. No other new
@@ -154,7 +154,7 @@ pointing at it, or a NAT'd port nobody published in DNS, is never scanned.
 ### Overlap with domain assets (decided, my call)
 
 - When an address is covered by an enabled perimeter target, **port-level findings (EXP-001,
-  EXP-002, PERIM-*) come only from the perimeter scan**. Domain active scans skip TCP port checks for
+  EXP-002, PERIM-\*) come only from the perimeter scan**. Domain active scans skip TCP port checks for
   that address but keep hostname-based HTTP/TLS checks (which use SNI and the real hostname).
   Existing domain port findings on such addresses are not resolved by the skip (no evidence of
   absence); they are closed as superseded with a status-history reason when the perimeter target is

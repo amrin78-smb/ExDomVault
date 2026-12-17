@@ -39,11 +39,13 @@
 ### Task 1: Shared contracts
 
 **Files:**
+
 - Create: `packages/shared/src/api/perimeter.ts`
 - Modify: `packages/shared/src/api/scans.ts` (checks, profile config, snapshot), `packages/shared/src/api/observations.ts` (port_sweep kind), `packages/shared/src/api/workers.ts` (observation union), `packages/shared/src/index.ts` (exports)
 - Test: `packages/shared/src/api/perimeter.test.ts`, `packages/shared/src/api/scans.test.ts` (create if absent)
 
 **Interfaces:**
+
 - Produces:
   - `SCAN_CHECKS` gains `'perimeter_web'`; `NETWORK_CHECKS` gains `'perimeter_web'`.
   - `scanProfileConfigSchema` gains optional `portSweep: { from: int 1–65535, to: int 1–65535 }` (refine: `from <= to`; `portSweep` requires `tcp_ports` in checks; `portSweep` and non-empty `tcpPorts` are mutually exclusive).
@@ -65,13 +67,19 @@ it('accepts a perimeter snapshot and a domain snapshot', () => {
   expect(scopeSnapshotSchema.parse(domainSnap).perimeterExcluded).toEqual([]);
 });
 it('portSweep needs tcp_ports and excludes tcpPorts', () => {
-  expect(scanProfileConfigSchema.safeParse({ ...full, checks: ['perimeter_web'] }).success).toBe(false);
+  expect(scanProfileConfigSchema.safeParse({ ...full, checks: ['perimeter_web'] }).success).toBe(
+    false,
+  );
   expect(scanProfileConfigSchema.safeParse({ ...full, tcpPorts: [22] }).success).toBe(false);
-  expect(scanProfileConfigSchema.safeParse({ ...full, portSweep: { from: 10, to: 5 } }).success).toBe(false);
+  expect(
+    scanProfileConfigSchema.safeParse({ ...full, portSweep: { from: 10, to: 5 } }).success,
+  ).toBe(false);
   expect(scanProfileConfigSchema.safeParse(full).success).toBe(true); // portSweep 1-65535, ratePerSecond 10
 });
 // perimeter.test.ts
-it('port_sweep observation round-trips', () => { /* parse a valid one; reject negative counts */ });
+it('port_sweep observation round-trips', () => {
+  /* parse a valid one; reject negative counts */
+});
 ```
 
 - [ ] **Step 2:** `npx vitest run --project shared` → FAIL (exports missing).
@@ -84,12 +92,14 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 2: Database migration 0010
 
 **Files:**
+
 - Create: `packages/database/src/schema/perimeter.ts`
 - Modify: `packages/database/src/schema/{index,enums,findings,scans,observations}.ts`
 - Generate: `packages/database/migrations/0010_perimeter_scanning.sql` (+ meta snapshot/journal; rename tag to `0010_perimeter_scanning`)
 - Test: `packages/database/src/migrations.test.ts`
 
 **Interfaces:**
+
 - Produces (Drizzle names):
   - `perimeterGroups` (`perimeter_groups`): id, name (unique, non-empty check), description, createdBy (set null), createdAt, updatedAt.
   - `perimeterTargets` (`perimeter_targets`): id, groupId (FK restrict), cidr (`cidr`, not null), label, criticality (existing enum, default `'medium'`), enabled (default true), createdBy, createdAt, updatedAt, disabledAt. Partial unique on `cidr` where `disabled_at is null`; check `enabled = (disabled_at is null)`.
@@ -114,11 +124,13 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 3: Rules — subjects, EXP v2, PERIM-001/002
 
 **Files:**
+
 - Create: `packages/rules/src/rules/perimeter.ts`, `packages/rules/src/rules/perimeter.test.ts`, `packages/rules/src/perimeter-fingerprints.ts`
 - Modify: `packages/rules/src/types.ts`, `evaluator.ts`, `registry.ts`, `policy.ts` (WinRM), `rules/exposure.ts`, `rules/software.ts` (hostname fallback), `rules/tls.ts` + `rules/http.ts` (subjects), `rules/exposure.test.ts`, `fixtures/builders.ts`
 - Regenerate: `docs/advisory-rules.md` (`npm run rules:docs`)
 
 **Interfaces:**
+
 - Produces:
   - `type RuleSubject = 'domain' | 'perimeter'`; `Rule.subjects?: readonly RuleSubject[]` (absent = `['domain']`).
   - `ObservationKind` gains `'port_sweep'`; `ObservationSet.portSweeps: PortSweepObservation[]` (`{ ...ObservationBase, ipAddress, portFrom, portTo, open, closed, filtered, synProxySuspected }`); `emptyObservationSet` includes it.
@@ -154,10 +166,12 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 4: Python worker — perimeter jobs, sweep, perimeter_web, exclusions
 
 **Files:**
+
 - Create: `worker/app/perimeter.py` (spec parsing helpers + `PerimeterPolicy`), `worker/app/perimeter_web.py`, `worker/tests/test_perimeter.py`, `worker/tests/test_perimeter_web.py`
 - Modify: `worker/app/scope.py` (`perimeter_web` in `NETWORK_CHECKS`/`KNOWN_CHECKS`), `worker/app/policy.py` (`tier_of`), `worker/app/queue.py`, `worker/app/port_checks.py`, `worker/tests/test_port_checks.py`, `worker/tests/test_queue.py`, `worker/tests/test_redteam.py`, `docs/scan-safety.md`, `docs/worker-protocol.md`
 
 **Interfaces:**
+
 - Consumes: Task 1 snapshot/observation shapes.
 - Produces:
   - `PerimeterPolicy(job_id, addresses: tuple[IPAddress,...], checks, approved_networks, deny_networks, active_scanning_enabled)` with `from_job(*, job_id, snapshot, deny_networks, active_scanning_enabled)`, `assert_check_allowed(check)` (network tier only; anything else → `ScopeError('scope_rejected')`), `assert_destination(address, *, tier) -> IPAddress` (must be one of `addresses` **and** pass the same `refusal_reason` as `ScopePolicy`), `with_approved_networks_shrunk(networks)`, and `resolve`/`assert_hostname` raising `ScopeError('scope_rejected', 'Perimeter jobs have no hostnames.')`. Construction fails (`scope_rejected`) if any snapshot address is not inside the snapshot's approved networks or is prohibited/deny-listed.
@@ -186,10 +200,12 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 5: Perimeter management API (groups, targets, expected ports, supersede)
 
 **Files:**
+
 - Create: `apps/web/worker/services/perimeter.ts`, `apps/web/worker/routes/perimeter.ts`, `apps/web/worker/routes/perimeter.test.ts`
 - Modify: `apps/web/worker/app.ts` (mount `/perimeter` on `authed`), `docs/api-specification.md`
 
 **Interfaces:**
+
 - Consumes: `activeNetworkCidrs`, `listNetworks` (`services/networks.ts`), `parseCidr`, `cidrContains`, `prohibitedReason`, `canonicalCidr` (`@exdomainvault/shared/net`), `writeAudit`.
 - Produces (services/perimeter.ts):
   - `coveringNetwork(db, cidr: string, now: Date): Promise<{ id: string; cidr: string; expiresAt: Date } | null>` — an active approved network that contains the whole target.
@@ -220,10 +236,12 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 6: Perimeter jobs — create, schedule, claim, ingest; domain exclusion
 
 **Files:**
+
 - Create: `apps/web/worker/services/perimeter-scans.ts`, `apps/web/worker/routes/perimeter-scans.test.ts`
 - Modify: `apps/web/worker/services/{scans,job-lifecycle,observations,maintenance,scan-schedule,retention}.ts`, `apps/web/worker/routes/perimeter.ts`, `apps/web/worker/routes/internal-worker.ts` (none expected beyond types)
 
 **Interfaces:**
+
 - Consumes: Task 5 `coveringNetwork`; Task 1 `perimeterScopeSnapshotSchema`, `isPerimeterSnapshot`.
 - Produces:
   - `perimeterAddresses(cidr: string): string[]` — all addresses of the target (a /24 → 256 incl. network/broadcast; single → 1).
@@ -253,10 +271,12 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 7: Perimeter evaluation
 
 **Files:**
+
 - Modify: `apps/web/worker/services/evaluation.ts`
 - Test: `apps/web/worker/routes/perimeter-evaluation.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 3 rules/context; Task 5 `activeExpectedPorts`; Task 2 tables.
 - Produces:
   - Extract from `evaluateInTx` (no behaviour change for domains): `persistOutcome(tx, args: { subject: { domainId: string } | { perimeterTargetId: string }; jobId: string; result: EvaluationResult; assetOf: ReadonlyMap<string, string>; seenAt: Date; now: Date }): Promise<Pick<EvaluationSummary, 'created'|'refreshed'|'reopened'|'resolved'>>` — the existing upsert/reopen/resolve/advisory/SLA code; inserts set `domainId` or `perimeterTargetId`.
@@ -280,10 +300,12 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 8: Read models — findings with a perimeter subject
 
 **Files:**
+
 - Modify: `packages/shared/src/api/{findings,dashboard,search,reports,monthly-report}.ts`; `apps/web/worker/services/{findings,finding-lifecycle,dashboard,reports,monthly-reports,search,exports,security-score,assets,lookalikes}.ts`; `apps/web/src/pages/findings/{FindingsPage,FindingDetailPage}.tsx`; dashboard/search/report UI components that render `domain.fqdn`
 - Test: extend `routes/{findings,dashboard,reports,monthly-reports,search,exports,security-score,finding-lifecycle}.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - Shared `subjectRefSchema`: finding-like items carry `domain: { id, fqdn } | null` and `perimeter: { targetId, label, groupName } | null` (exactly one non-null). Applies to `findingSchema`, `advisoryListItemSchema`, dashboard remediation queue items, search finding results, report top findings / accepted risks, monthly `topFindings`. `findingListQuerySchema` gains `perimeterTargetId?: uuid` and `subject?: 'domain' | 'perimeter'`.
   - Report "top domains" / `byOwner` / security score stay domain-only and filter `domain_id is not null`; reports gain `topPerimeterTargets` (same shape as top domains with `{ targetId, label }`) in `reports.ts` and `monthly-report.ts`.
@@ -300,10 +322,12 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 9: Perimeter UI
 
 **Files:**
+
 - Create: `apps/web/src/pages/perimeter/PerimeterPage.tsx`, `PerimeterTargetPage.tsx`, `apps/web/src/components/perimeter/{TargetForm,GroupForm,ExpectedPortDialog}.tsx`, `apps/web/src/pages/perimeter/PerimeterPage.test.tsx`
 - Modify: `apps/web/src/components/layout/nav.ts` (item `Perimeter`, path `/perimeter`, icon `Shield`/`Router`, after Ports), `apps/web/src/routes.tsx` (`/perimeter`, `/perimeter/targets/:id`, add to `IMPLEMENTED`), `apps/web/src/lib/api.ts` (`api.perimeter.{groups.list/create/update/remove, targets.list/get/create/update, expectedPorts.add/revoke, scan}`)
 
 **Interfaces:**
+
 - Consumes: Task 1 schemas, Task 5/6 routes.
 - Produces: pages as follows (use `PageHeader`, `Card`, `SeverityBadge`, `useAsync`, `usePermission`):
   - `/perimeter`: groups as sections; per target row: IP/range, label, coverage ("Approved until 2027-06-30" or red "Not covered — scans paused"), last quick scan, last full sweep, open ports, unexpected, highest severity. Admin: "Add group", "Add target" (form shows the covering network or the not-covered error from the API). Empty state explains approved networks and the firewall allowlisting note.
@@ -317,6 +341,7 @@ it('port_sweep observation round-trips', () => { /* parse a valid one; reject ne
 ### Task 10: Docs, full verification, hand-off
 
 **Files:**
+
 - Modify: `docs/progress.md` (Decisions log: the Global Constraints decisions + rate 100/s owner decision 2026-12-17; files changed; checks run), `docs/database-schema.md`, `docs/api-specification.md`, `docs/architecture.md` (perimeter subject), `docs/threat-model.md` (perimeter scope), `docs/deployment.md` (operator: allowlist the scan host's public IP on each firewall's IPS/DoS policy; tell the firewall team before the first sweep; apply migration 0010 with approval), `docs/troubleshooting.md` (PERIM-002, SYN proxy).
 - [ ] **Step 1:** Run sequentially: `npm run lint`, `npm run typecheck`, `npm test -- --maxWorkers=2`, `npm run build`, `npm run worker:lint`, `npm run worker:test`, `npm run db:check`. All must pass; report any failure verbatim.
 - [ ] **Step 2:** Commit and push to `main` `Perimeter IP scanning: docs and progress`.
