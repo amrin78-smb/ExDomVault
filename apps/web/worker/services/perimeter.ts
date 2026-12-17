@@ -20,6 +20,7 @@ import {
   cidrContains,
   cidrsOverlap,
   parseCidr,
+  parseIp,
   prohibitedReason,
 } from '@exdomainvault/shared/net';
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
@@ -64,13 +65,22 @@ export function validatePerimeterCidr(input: string): string {
   }
   const reason = prohibitedReason(parsed);
   if (reason) throw invalid('cidr', `The target includes non-public address space (${reason}).`);
+  const canonical = canonicalCidr(input.trim()) as string;
+  const slash = input.indexOf('/');
+  const addr = slash === -1 ? null : parseIp(input.trim().slice(0, input.trim().indexOf('/')));
+  if (addr && addr.value !== parsed.network) {
+    throw invalid(
+      'cidr',
+      `The address has host bits set; did you mean ${canonical}? Enter the network address.`,
+    );
+  }
   if (parsed.version === 4 && parsed.prefix < PERIMETER_MAX_PREFIX_V4) {
     throw invalid('cidr', `IPv4 targets may be at most a /${PERIMETER_MAX_PREFIX_V4}.`);
   }
   if (parsed.version === 6 && parsed.prefix !== 128) {
     throw invalid('cidr', 'IPv6 targets must be a single address (/128).');
   }
-  return canonicalCidr(input.trim()) as string;
+  return canonical;
 }
 
 const addressCount = (cidr: string) => {
@@ -402,6 +412,8 @@ interface OpenPortRow {
   ip: string;
   port: number;
   service: string | null;
+  product: string | null;
+  version: string | null;
   first_seen: Date | string;
   last_seen: Date | string;
 }
@@ -410,9 +422,10 @@ interface OpenPortRow {
 async function openPortRows(db: Database, targetId: string): Promise<OpenPortRow[]> {
   return rowsOf<OpenPortRow>(
     db,
-    sql`select ip, port, service, first_seen, last_seen from (
+    sql`select ip, port, service, product, version, first_seen, last_seen from (
           select distinct on (o.ip_address, o.port)
                  host(o.ip_address) as ip, o.port, o.state, o.service,
+                 o.evidence->>'product' as product, o.evidence->>'version' as version,
                  o.observed_at as last_seen,
                  min(case when o.state = 'open' then o.observed_at end)
                    over (partition by o.ip_address, o.port) as first_seen
@@ -566,8 +579,8 @@ export async function getTargetDetail(
       port: p.port,
       protocol: 'tcp',
       service: p.service,
-      product: null,
-      version: null,
+      product: p.product,
+      version: p.version,
       firstSeenAt: new Date(p.first_seen).toISOString(),
       lastSeenAt: new Date(p.last_seen).toISOString(),
       expected: e ? { id: e.id, note: e.note ?? '', reviewBy: e.reviewBy ?? '' } : null,

@@ -2,6 +2,7 @@ import { schema, type Database } from '@exdomainvault/database';
 import {
   BRAND_PROFILE_KEY,
   DISCOVERY_PROFILE_KEY,
+  PERIMETER_PROFILE_KEYS,
   SCAN_TARGET_STATUSES,
   scanProfileConfigSchema,
   type ScanJob,
@@ -41,10 +42,20 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 // --- Profiles -----------------------------------------------------------------------------------
 
-/** Loads profiles, rejecting any whose stored config fails validation (fail closed). */
-export async function listProfiles(db: Database): Promise<ScanProfile[]> {
+const isPerimeterProfile = (key: string) =>
+  (PERIMETER_PROFILE_KEYS as readonly string[]).includes(key);
+
+/**
+ * Loads profiles, rejecting any whose stored config fails validation (fail closed). Perimeter
+ * profiles are excluded unless `includePerimeter` is set: they must never be usable for domain scans.
+ */
+export async function listProfiles(
+  db: Database,
+  opts: { includePerimeter?: boolean } = {},
+): Promise<ScanProfile[]> {
   const rows = await db.select().from(scanProfiles).orderBy(asc(scanProfiles.createdAt));
   return rows.flatMap((r) => {
+    if (!opts.includePerimeter && isPerimeterProfile(r.key)) return [];
     const config = scanProfileConfigSchema.safeParse(r.config);
     if (!config.success) return [];
     return [
@@ -61,8 +72,12 @@ export async function listProfiles(db: Database): Promise<ScanProfile[]> {
   });
 }
 
-export async function getProfile(db: Database, key: string): Promise<ScanProfile> {
-  const profile = (await listProfiles(db)).find((p) => p.key === key);
+export async function getProfile(
+  db: Database,
+  key: string,
+  opts: { includePerimeter?: boolean } = {},
+): Promise<ScanProfile> {
+  const profile = (await listProfiles(db, opts)).find((p) => p.key === key);
   if (!profile || !profile.enabled) {
     throw new ApiError(400, 'validation_failed', 'The scan profile is invalid.', [
       { path: 'profile', message: 'Unknown or disabled scan profile.' },

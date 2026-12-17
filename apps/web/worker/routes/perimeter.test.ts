@@ -141,6 +141,14 @@ describe('targets', () => {
     await expectError(await makeTarget(g, '8.8.8.10'), 409, 'conflict');
   });
 
+  it('rejects a CIDR with host bits set instead of widening it', async () => {
+    await approve();
+    const g = await makeGroup();
+    const err = await expectError(await makeTarget(g, '8.8.8.5/24'), 400, 'validation_failed');
+    expect(JSON.stringify(err.details)).toContain('8.8.8.0/24');
+    expect((await makeTarget(g, '8.8.8.0/24')).status).toBe(201);
+  });
+
   it('permissions: analyst cannot create, viewer and asset_owner can read', async () => {
     await approve();
     const g = await makeGroup();
@@ -343,6 +351,7 @@ describe('expected ports', () => {
         port: 443,
         state: 'open',
         service: 'https',
+        evidence: { product: 'nginx', version: '1.25.3' },
       },
       {
         resultId: 'r2',
@@ -366,6 +375,8 @@ describe('expected ports', () => {
     expect(detail.ports.map((p) => p.port)).toEqual([443, 3389]);
     expect(detail.ports[0]!.expected?.note).toBe('Public web server');
     expect(detail.ports[1]!.expected).toBeNull();
+    expect(detail.ports[0]).toMatchObject({ product: 'nginx', version: '1.25.3' });
+    expect(detail.ports[1]).toMatchObject({ product: null, version: null });
     expect(detail.recentScans).toHaveLength(1);
     expect(detail.recentScans[0]!.perimeterTarget?.id).toBe(target.id);
   });

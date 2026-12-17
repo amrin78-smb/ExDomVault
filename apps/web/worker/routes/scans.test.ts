@@ -163,6 +163,14 @@ describe('creating scans', () => {
     expect(await auditActions()).toEqual(['scan.requested']);
   });
 
+  it('refuses perimeter profiles for domain scans', async () => {
+    const d = await addDomain('example.com', { verified: true });
+    for (const profile of ['perimeter_full', 'perimeter_quick']) {
+      const res = await call('analyst', 'POST', `/domains/${d.id}/scans`, { profile }, ACTIVE_ON);
+      expect(res.status).toBe(400);
+    }
+  });
+
   it('refuses a second queued or active job for the same domain and profile', async () => {
     const d = await addDomain('example.com');
     await requestScan(d.id);
