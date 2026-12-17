@@ -21,7 +21,7 @@ Updated by Claude at the end of every milestone. Newest entries at the top of ea
 | 13  | UI redesign and inventory views             | done   | Deployed 2026-10-26 (`b922bd30`)        |
 | 14  | Remediation SLAs, reports, score, changes   | done   | Built; not yet deployed                 |
 | 15  | Lookalikes, takeover, email, discovery      | done   | Built; not yet deployed                 |
-| -   | Perimeter IP scanning (2026-12-17)          | done   | Built; migration 0010 + deploy pending  |
+| -   | Perimeter IP scanning (2026-12-17)          | done   | Deployed 2026-12-17 (version 6afb1c24)  |
 
 ## Decisions log
 
@@ -201,7 +201,8 @@ _Things only the owner can do (Cloudflare account, Neon project, Access app, sec
 - [x] ~~Bump certifi to 2026.10.19~~ — done 2026-11-09 (late: CI security scan failed from 3 Nov), together with dnspython 2.9.0 (CVE-2026-114605, crafted DNS name decompression CPU use). Reinstall the worker on the host to apply.
 - [ ] Rotate the Access service-token secret shown in a screenshot on 2026-10-23.
 
-- [ ] **Perimeter IP scanning rollout** (owner approval for each): scan worker reinstall + `EXDV_PROFILES`, migration 0010 on production, deploy, firewall allowlist of the scan host IP. Order and commands: docs/deployment.md.
+- [x] **Perimeter IP scanning rollout** (2026-12-17, owner-approved): scan worker reinstalled with `perimeter_quick,perimeter_full`, migration 0010 on production (backup `exdomainvault-20261217T081208Z.dump` first; app-role grants checked), deployed version 6afb1c24.
+- [ ] **Perimeter: firewall allowlist** of the scan host IP on each IPS/DoS policy, then one manual full sweep on one real perimeter IP before relying on the weekly schedule (docs/deployment.md steps 4-6).
 
 ## Future enhancements (owner requests)
 
@@ -253,7 +254,9 @@ _Per milestone: files changed, checks run (with real results), limitations, next
 
 **Limitations:** see the 2026-12-17 decision above (mid-sweep IPS blocking, partial/killed sweeps). A skipped weekly share is carried forward only once the address's latest sweep attempt is more than 8 days old, at most one weekday share per job.
 
-**Next / owner approvals needed:** (1) reinstall/restart the scan worker with `perimeter_quick,perimeter_full` in `EXDV_PROFILES`; (2) apply migration 0010 to production; (3) `npm run build` and `wrangler deploy`; (4) allowlist the scan host IP on each firewall IPS/DoS policy and notify the firewall team. See docs/deployment.md.
+**Follow-up (2026-12-17, commits f719cdb, acf6f8d, 9ba0b7a):** residual Rulings 20/21 fixed — partial sweeps never feed quick-scan tarpit heuristics or resolve any finding; carry-forward keys on the latest sweep attempt and is capped at one weekday share per job. Full suite 3783 passed.
+
+**Deployed 2026-12-17** (worker, migration 0010, Worker version 6afb1c24). **Next (owner):** allowlist the scan host IP on each firewall IPS/DoS policy and notify the firewall team. See docs/deployment.md.
 
 ### Vulnerability drill-down and Neon retirement — 2026-11-02
 

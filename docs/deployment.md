@@ -355,7 +355,7 @@ stop at their next heartbeat; passive monitoring is unaffected. Active checks al
 own switch (`EXDV_ACTIVE_SCANNING_ENABLED=true`, [home-worker-setup.md §15](home-worker-setup.md#15-enabling-active-scanning)).
 Port probes (`standard`/`deep`) only reach networks approved in **Settings → Approved networks**.
 
-### Perimeter IP scanning rollout (built 2026-12-17, not yet deployed)
+### Perimeter IP scanning rollout (deployed 2026-12-17: worker, migration 0010, Worker version 6afb1c24)
 
 Needs the owner's approval for each step. Order matters:
 
@@ -428,4 +428,4 @@ Milestone 12 (production hardening) adds the worker-outage check, retention, `GE
 | `0005_finding_lifecycle`    | Milestone 8   | `finding_comments` (append-only for the app role)    |
 | `0006_asset_discovery`      | Milestone 9   | asset decisions, discovery profile                   |
 | `0007_software_intel`       | Milestone 11  | software inventory, EOL cycles, advisories, feeds    |
-| `0010_perimeter_scanning`   | Not yet       | perimeter targets, port sweeps, finding subject      |
+| `0010_perimeter_scanning`   | 2026-12-17    | perimeter targets, port sweeps, finding subject      |
