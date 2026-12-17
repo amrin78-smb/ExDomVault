@@ -239,7 +239,15 @@ _Per milestone: files changed, checks run (with real results), limitations, next
 
 **Built (commits 9647b33..c78716a):** shared contracts (snapshot union, `port_sweep`, perimeter API schemas); migration `0010_perimeter_scanning`; rules (`packages/rules`: perimeter subjects, EXP v2, PERIM-001/002); Python worker (`perimeter.py`, `perimeter_web.py`, two-stage sweep, `port_checks.py`); API `/api/v1/perimeter` (groups, targets, expected ports); job creation, weekly rotation, claim/ingest rules, domain exclusion; evaluation; findings/dashboard/reports/search/exports; UI (Perimeter overview and target pages, scan now, expected ports). Docs: advisory-rules, api-specification, scan-safety, worker-protocol, database-schema, architecture, threat-model, deployment, troubleshooting.
 
-**Checks:** see the verification block below (filled in at hand-off).
+**Checks (run one at a time, 2026-12-17):**
+
+- `npm run lint`: pass.
+- `npm run typecheck`: failed once (`apps/web/src/pages/scans/scans.test.tsx` lines 174-175, TS2322: `passiveConfig` was narrowed by `satisfies`); fixed by annotating `const passiveConfig: ScanProfile['config']`; rerun pass in all workspaces.
+- `npm test -- --maxWorkers=2`: 138 files, 3750 tests passed. This run predates the one-line test typing fix; that file was re-run afterwards: 10/10 passed.
+- `npm run build`: pass.
+- `npm run worker:lint`: pass.
+- `npm run worker:test`: 1810 passed.
+- `npm run db:check`: pass.
 
 **Limitations:** see the 2026-12-17 decision above (mid-sweep IPS blocking, partial/killed sweeps, skipped weekly share while a sweep is active).
 

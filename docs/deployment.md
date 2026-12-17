@@ -364,7 +364,7 @@ Needs the owner's approval for each step. Order matters:
    (placeholder in `worker/.env.example`), `--check-config`, restart the service. An updated worker
    refuses unknown snapshot kinds safely, so it can run before the server knows about perimeter jobs.
 2. **Migration `0010_perimeter_scanning`** to production (`ALLOW_PRODUCTION_MIGRATION=yes npm run db:migrate`
-   after the recovery point in step 2 above).
+   after taking the recovery point described in [Deploy procedure -> 2. Migrating production](#2-migrating-production)).
 3. **Deploy:** `npm run build` then `cd apps/web && npx wrangler deploy`.
 4. **Firewalls.** Allowlist the scan host's public IP on each firewall's IPS/DoS policy and tell the
    firewall team before the first sweep (the full sweep sends up to 100 probes/s per address).
