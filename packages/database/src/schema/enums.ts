@@ -50,7 +50,7 @@ export const discoverySource = pgEnum('discovery_source', [
   'dns',
 ]);
 
-export const scanJobType = pgEnum('scan_job_type', ['scan', 'discovery']);
+export const scanJobType = pgEnum('scan_job_type', ['scan', 'discovery', 'perimeter']);
 export const scanJobStatus = pgEnum('scan_job_status', [
   'queued',
   'claimed',

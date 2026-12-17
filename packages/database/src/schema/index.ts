@@ -3,6 +3,7 @@ export * from './users.ts';
 export * from './domains.ts';
 export * from './assets.ts';
 export * from './system.ts';
+export * from './perimeter.ts';
 export * from './scans.ts';
 export * from './observations.ts';
 export * from './findings.ts';

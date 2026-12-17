@@ -15,6 +15,7 @@ import {
 import { assets } from './assets.ts';
 import { createdAt, id, ts } from './common.ts';
 import { domains } from './domains.ts';
+import { perimeterTargets } from './perimeter.ts';
 import { scanJobStatus, scanJobType, scanTargetStatus } from './enums.ts';
 import { scanProfiles, workerRegistry } from './system.ts';
 import { users } from './users.ts';
@@ -32,6 +33,10 @@ export const scanJobs = pgTable(
       .notNull()
       .references(() => scanProfiles.key),
     domainId: uuid('domain_id').references(() => domains.id, { onDelete: 'set null' }),
+    /** Set for perimeter jobs (mutually exclusive with `domain_id`). */
+    perimeterTargetId: uuid('perimeter_target_id').references(() => perimeterTargets.id, {
+      onDelete: 'set null',
+    }),
     status: scanJobStatus('status').notNull().default('queued'),
     priority: smallint('priority').notNull().default(100),
     requestedBy: uuid('requested_by').references(() => users.id, { onDelete: 'set null' }),
@@ -67,6 +72,10 @@ export const scanJobs = pgTable(
       .on(t.leaseExpiresAt)
       .where(sql`${t.status} IN ('claimed', 'running')`),
     index('scan_jobs_domain_idx').on(t.domainId, t.createdAt),
+    index('scan_jobs_perimeter_target_idx').on(t.perimeterTargetId, t.createdAt),
+    uniqueIndex('scan_jobs_one_active_per_perimeter_profile')
+      .on(t.perimeterTargetId, t.profile)
+      .where(sql`${t.status} IN ('queued', 'claimed', 'running')`),
     // Rules evaluation backlog: succeeded jobs not yet evaluated, oldest first.
     index('scan_jobs_rules_pending_idx')
       .on(t.completedAt)
@@ -76,6 +85,12 @@ export const scanJobs = pgTable(
     uniqueIndex('scan_jobs_one_active_per_domain_profile')
       .on(t.domainId, t.profile)
       .where(sql`${t.status} IN ('queued', 'claimed', 'running')`),
+    // Compared as text: a value added to an enum in the same transaction cannot be referenced.
+    check(
+      'scan_jobs_perimeter_target_required',
+      sql`${t.jobType}::text <> 'perimeter' OR ${t.perimeterTargetId} IS NOT NULL OR ${t.status} IN ('succeeded', 'failed', 'cancelled')`,
+    ),
+    check('scan_jobs_one_subject', sql`${t.domainId} IS NULL OR ${t.perimeterTargetId} IS NULL`),
     check(
       'scan_jobs_attempts_bounded',
       sql`${t.attempts} >= 0 AND ${t.attempts} <= ${t.maxAttempts}`,

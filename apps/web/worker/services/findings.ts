@@ -148,7 +148,8 @@ function joinRowToDto(r: FindingJoinRow, rules: readonly Rule[], now?: Date): Fi
   return toFindingDto(
     r.f,
     {
-      domain: { id: r.f.domainId, fqdn: r.domainFqdn },
+      // perimeter: handled in Task 8 (the inner join on domains guarantees a domain finding here)
+      domain: { id: r.f.domainId ?? '', fqdn: r.domainFqdn },
       assignee: r.assignee?.id ? r.assignee : null,
       approver: r.approver?.id ? r.approver : null,
     },
@@ -413,7 +414,8 @@ export async function listAdvisories(
         title: f.title,
         severity: f.severity,
         status: f.status,
-        domain: { id: f.domainId, fqdn: domainFqdn },
+        // perimeter: handled in Task 8 (the inner join on domains guarantees a domain finding here)
+        domain: { id: f.domainId ?? '', fqdn: domainFqdn },
         hostname: f.hostname,
         riskScore: f.riskScore,
       },

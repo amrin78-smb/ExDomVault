@@ -470,12 +470,18 @@ export async function reassessFinding(
     ]);
   }
 
-  const existing = await activeJobFor(db, finding.domainId, profile.key);
+  // perimeter: handled in Task 8
+  const domainId = finding.domainId;
+  if (!domainId) {
+    throw new ApiError(409, 'conflict', 'Perimeter findings cannot be reassessed here.');
+  }
+
+  const existing = await activeJobFor(db, domainId, profile.key);
   if (existing) return { scanJobId: existing.id, profile: profile.key, created: false };
   try {
     const jobId = await createScan(
       db,
-      finding.domainId,
+      domainId,
       { profile: profile.key, reason: `Reassess finding ${finding.id} (${finding.ruleId})` },
       actor,
       now,
@@ -486,7 +492,7 @@ export async function reassessFinding(
   } catch (err) {
     // Lost a race with another request creating the same job: return that job.
     if (err instanceof ApiError && err.status === 409) {
-      const raced = await activeJobFor(db, finding.domainId, profile.key);
+      const raced = await activeJobFor(db, domainId, profile.key);
       if (raced) return { scanJobId: raced.id, profile: profile.key, created: false };
     }
     throw err;

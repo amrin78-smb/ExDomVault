@@ -13,6 +13,7 @@ import { assets } from './assets.ts';
 import { createdAt, id, ts, updatedAt } from './common.ts';
 import { domains } from './domains.ts';
 import { confidence, findingStatus, severity } from './enums.ts';
+import { perimeterTargets } from './perimeter.ts';
 import { scanJobs } from './scans.ts';
 import { users } from './users.ts';
 
@@ -26,9 +27,11 @@ export const findings = pgTable(
   'findings',
   {
     id: id(),
-    domainId: uuid('domain_id')
-      .notNull()
-      .references(() => domains.id, { onDelete: 'cascade' }),
+    /** Exactly one of `domain_id` / `perimeter_target_id` is set (`findings_one_subject`). */
+    domainId: uuid('domain_id').references(() => domains.id, { onDelete: 'cascade' }),
+    perimeterTargetId: uuid('perimeter_target_id').references(() => perimeterTargets.id, {
+      onDelete: 'cascade',
+    }),
     // Set null (not cascade) so deleting an asset keeps the finding's history; findings also carry
     // domain_id, which cascades with the domain.
     assetId: uuid('asset_id').references(() => assets.id, { onDelete: 'set null' }),
@@ -72,6 +75,7 @@ export const findings = pgTable(
     index('findings_status_severity_idx').on(t.status, t.severity),
     index('findings_asset_idx').on(t.assetId),
     index('findings_domain_status_idx').on(t.domainId, t.status),
+    index('findings_perimeter_target_status_idx').on(t.perimeterTargetId, t.status),
     // Recurrence lookup (latest resolved finding with a fingerprint).
     index('findings_fingerprint_idx').on(t.fingerprint),
     index('findings_assignee_idx').on(t.assignedTo),
@@ -83,6 +87,7 @@ export const findings = pgTable(
       'findings_category_valid',
       sql`${t.category} IN ('dns', 'email', 'tls', 'http', 'exposure', 'registration', 'asset', 'software')`,
     ),
+    check('findings_one_subject', sql`(${t.domainId} IS NULL) <> (${t.perimeterTargetId} IS NULL)`),
     check('findings_risk_score_range', sql`${t.riskScore} BETWEEN 0 AND 100`),
     check('findings_seen_order', sql`${t.lastSeenAt} >= ${t.firstSeenAt}`),
     check(

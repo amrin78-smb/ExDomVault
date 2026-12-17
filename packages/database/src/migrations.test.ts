@@ -7,10 +7,14 @@ import {
   domainVerifications,
   domains,
   findings,
+  perimeterExpectedPorts,
+  perimeterGroups,
+  perimeterTargets,
   scanJobs,
   scanProfiles,
   users,
 } from './schema/index.ts';
+import { scanProfileConfigSchema } from '@exdomainvault/shared';
 import { createTestDatabase, type TestDatabase } from './testing.ts';
 
 let t: TestDatabase;
@@ -88,7 +92,11 @@ describe('migrations', () => {
       'monthly_reports',
       'network_observations',
       'notification_preferences',
+      'perimeter_expected_ports',
+      'perimeter_groups',
+      'perimeter_targets',
       'port_observations',
+      'port_sweep_observations',
       'registration_observations',
       'scan_job_results',
       'scan_job_targets',
@@ -273,6 +281,8 @@ describe('constraints', () => {
       ['deep', true],
       ['discovery', false],
       ['passive', false],
+      ['perimeter_full', true],
+      ['perimeter_quick', true],
       ['quick', true],
       ['standard', true],
     ]);
@@ -464,5 +474,131 @@ describe('0008_inventory_geo', () => {
       'port_observations_ip_port_time_idx',
       'tls_observations_host_port_time_idx',
     ]);
+  });
+});
+
+describe('perimeter scanning (migration 0010)', () => {
+  async function seedTarget(cidr: string) {
+    const [g] = await t.db
+      .insert(perimeterGroups)
+      .values({ name: `group-${cidr}-${Math.random()}` })
+      .returning();
+    const [tg] = await t.db
+      .insert(perimeterTargets)
+      .values({ groupId: g!.id, cidr, label: 'edge' })
+      .returning();
+    return tg!;
+  }
+
+  const base = (fingerprint: string) => ({
+    ...finding('00000000-0000-0000-0000-000000000000', null, fingerprint),
+  });
+
+  it('requires exactly one finding subject (domain xor perimeter target)', async () => {
+    const { domain } = await seedDomainAndAsset('subject.example');
+    const target = await seedTarget('198.51.100.0/24');
+    const { domainId: _d, ...rest } = base('fp-subject');
+    void _d;
+    expect(
+      await violation(() =>
+        t.db.insert(findings).values({
+          ...rest,
+          domainId: domain.id,
+          perimeterTargetId: target.id,
+          fingerprint: 'fp-both',
+        }),
+      ),
+    ).toBe('findings_one_subject');
+    expect(
+      await violation(() => t.db.insert(findings).values({ ...rest, fingerprint: 'fp-neither' })),
+    ).toBe('findings_one_subject');
+    expect(
+      await violation(() =>
+        t.db
+          .insert(findings)
+          .values({ ...rest, perimeterTargetId: target.id, fingerprint: 'fp-perimeter' }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('allows one active target per cidr', async () => {
+    const [g] = await t.db.insert(perimeterGroups).values({ name: 'dup-cidr' }).returning();
+    const row = { groupId: g!.id, cidr: '203.0.113.0/25', label: 'a' };
+    const [first] = await t.db.insert(perimeterTargets).values(row).returning();
+    expect(await violation(() => t.db.insert(perimeterTargets).values(row))).toBe(
+      'perimeter_targets_cidr_active_key',
+    );
+    await t.db
+      .update(perimeterTargets)
+      .set({ enabled: false, disabledAt: new Date() })
+      .where(sql`id = ${first!.id}`);
+    expect(await violation(() => t.db.insert(perimeterTargets).values(row))).toBeUndefined();
+  });
+
+  it('rejects inconsistent enabled/disabled_at', async () => {
+    const [g] = await t.db.insert(perimeterGroups).values({ name: 'enabled-check' }).returning();
+    expect(
+      await violation(() =>
+        t.db
+          .insert(perimeterTargets)
+          .values({ groupId: g!.id, cidr: '192.0.2.0/26', label: 'x', enabled: false }),
+      ),
+    ).toBe('perimeter_targets_enabled_consistent');
+  });
+
+  it('allows one active expected port per ip/port/protocol', async () => {
+    const target = await seedTarget('45.0.0.0/30');
+    const row = { targetId: target.id, ipAddress: '45.0.0.1', port: 443 };
+    const [first] = await t.db.insert(perimeterExpectedPorts).values(row).returning();
+    expect(await violation(() => t.db.insert(perimeterExpectedPorts).values(row))).toBe(
+      'perimeter_expected_ports_active_key',
+    );
+    await t.db
+      .update(perimeterExpectedPorts)
+      .set({ revokedAt: new Date(), revokeReason: 'closed' })
+      .where(sql`id = ${first!.id}`);
+    expect(await violation(() => t.db.insert(perimeterExpectedPorts).values(row))).toBeUndefined();
+    expect(
+      await violation(() => t.db.insert(perimeterExpectedPorts).values({ ...row, port: 70000 })),
+    ).toBe('perimeter_expected_ports_port_range');
+  });
+
+  it('seeds both perimeter profiles with valid config', async () => {
+    const { rows } = await t.pglite.query<{
+      key: string;
+      config: unknown;
+      default_schedule: string;
+    }>(
+      "select key, config, default_schedule from scan_profiles where key like 'perimeter_%' order by key",
+    );
+    expect(rows.map((r) => [r.key, r.default_schedule])).toEqual([
+      ['perimeter_full', 'weekly'],
+      ['perimeter_quick', 'daily'],
+    ]);
+    for (const r of rows) expect(scanProfileConfigSchema.safeParse(r.config).success).toBe(true);
+  });
+
+  it('requires a target for active perimeter jobs and forbids domain+target', async () => {
+    const target = await seedTarget('45.1.0.0/24');
+    const { domain } = await seedDomainAndAsset('perim-job.example');
+    const job = {
+      jobType: 'perimeter' as const,
+      profile: 'perimeter_quick',
+      scopeSnapshot: {},
+    };
+    expect(await violation(() => t.db.insert(scanJobs).values(job))).toBe(
+      'scan_jobs_perimeter_target_required',
+    );
+    expect(
+      await violation(() =>
+        t.db.insert(scanJobs).values({ ...job, domainId: domain.id, perimeterTargetId: target.id }),
+      ),
+    ).toBe('scan_jobs_one_subject');
+    expect(
+      await violation(() => t.db.insert(scanJobs).values({ ...job, perimeterTargetId: target.id })),
+    ).toBeUndefined();
+    expect(
+      await violation(() => t.db.insert(scanJobs).values({ ...job, perimeterTargetId: target.id })),
+    ).toBe('scan_jobs_one_active_per_perimeter_profile');
   });
 });

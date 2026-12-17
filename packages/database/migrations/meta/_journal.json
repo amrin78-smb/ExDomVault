@@ -71,6 +71,13 @@
       "when": 1793250416715,
       "tag": "0009_remediation_coverage",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797474990447,
+      "tag": "0010_perimeter_scanning",
+      "breakpoints": true
     }
   ]
 }

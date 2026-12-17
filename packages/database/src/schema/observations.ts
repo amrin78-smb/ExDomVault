@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   inet,
   integer,
@@ -183,4 +185,30 @@ export const networkObservations = observationTable(
     matchedOrg: boolean('matched_org').notNull().default(false),
   },
   (t) => [index('network_observations_ip_time_idx').on(t.ipAddress, t.observedAt.desc())],
+);
+
+/**
+ * Perimeter full sweeps: one summary row per (IP, sweep). Per-port detail lives in
+ * `port_observations`; this records coverage and the SYN-proxy/tarpit signal used by the
+ * reliability rule (a sweep that cannot be trusted never resolves findings).
+ */
+export const portSweepObservations = observationTable(
+  'port_sweep_observations',
+  {
+    ipAddress: inet('ip_address').notNull(),
+    protocol: text('protocol').notNull().default('tcp'),
+    portFrom: integer('port_from').notNull(),
+    portTo: integer('port_to').notNull(),
+    open: integer('open').notNull(),
+    closed: integer('closed').notNull(),
+    filtered: integer('filtered').notNull(),
+    synProxySuspected: boolean('syn_proxy_suspected').notNull().default(false),
+  },
+  (t) => [
+    index('port_sweep_observations_ip_time_idx').on(t.ipAddress, t.observedAt.desc()),
+    check(
+      'port_sweep_observations_counts',
+      sql`${t.open} >= 0 AND ${t.closed} >= 0 AND ${t.filtered} >= 0`,
+    ),
+  ],
 );
