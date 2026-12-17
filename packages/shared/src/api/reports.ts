@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { FINDING_STATUSES, ruleCategorySchema } from './findings.ts';
+import { FINDING_STATUSES, ruleCategorySchema, subjectRefSchema } from './findings.ts';
 import { criticalitySchema, severitySchema } from '../domain/severity.ts';
 import { gradeSchema } from '../domain/security-score.ts';
 import { gradeDistributionSchema } from './scores.ts';
@@ -51,6 +51,16 @@ export const reportSummaryResponseSchema = z.object({
       highestSeverity: severitySchema,
     }),
   ),
+  /** Up to 10 perimeter targets (IP addresses) by total risk score of their open findings. */
+  topPerimeterTargets: z.array(
+    z.object({
+      target: z.object({ targetId: z.uuid(), label: z.string() }),
+      criticality: criticalitySchema,
+      openFindings: z.int(),
+      riskTotal: z.int(),
+      highestSeverity: severitySchema,
+    }),
+  ),
   /** Open findings per business owner (domains without one are grouped under `null`). */
   byBusinessOwner: z.array(
     z.object({
@@ -92,7 +102,7 @@ export const reportSummaryResponseSchema = z.object({
     z.object({
       findingId: z.uuid(),
       title: z.string(),
-      domain: z.object({ id: z.uuid(), fqdn: z.string() }),
+      ...subjectRefSchema.shape,
       reviewAt: isoDateTime,
     }),
   ),
@@ -112,7 +122,9 @@ export const REPORT_CSV_COLUMNS = [
   'severity',
   'risk_score',
   'status',
+  'subject_type',
   'domain',
+  'perimeter_target',
   'hostname',
   'component',
   'title',

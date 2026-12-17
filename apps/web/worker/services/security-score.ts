@@ -85,7 +85,7 @@ async function scoreInputs(
                else 'open' end as state,
           count(*)::int as n
         from findings f
-        where f.status <> 'resolved' ${scope}
+        where f.status <> 'resolved' and f.domain_id is not null ${scope}
         group by 1, 2, 3, 4`,
   );
   const out = new Map<string, ScoreInputGroup[]>();

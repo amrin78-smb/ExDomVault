@@ -28,7 +28,13 @@ const RESULTS: SearchResponse = {
   ],
   vulnerabilities: [{ cve: 'CVE-2024-38475', kev: true, affectedHosts: 2 }],
   findings: [
-    { id: FINDING_ID, title: 'Certificate expires soon', severity: 'critical', domain: DOMAIN },
+    {
+      id: FINDING_ID,
+      title: 'Certificate expires soon',
+      severity: 'critical',
+      domain: DOMAIN,
+      perimeter: null,
+    },
   ],
 };
 

@@ -2,6 +2,7 @@ import { FileText } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 import { FindingStatusBadge } from '../../components/findings/FindingStatusBadge.tsx';
 import { Pagination } from '../../components/findings/Pagination.tsx';
+import { subjectText } from '../../components/findings/subject.ts';
 import { RiskScore } from '../../components/findings/RiskScore.tsx';
 import { Card } from '../../components/ui/Card.tsx';
 import { EmptyState } from '../../components/ui/EmptyState.tsx';
@@ -101,8 +102,10 @@ export function AdvisoriesPage() {
                     <div className="min-w-0">
                       <h2 className="font-semibold text-fg">{a.title}</h2>
                       <p className="mt-0.5 font-mono text-xs text-fg-subtle">
-                        {a.finding.domain.fqdn}
-                        {a.finding.hostname !== a.finding.domain.fqdn && ` · ${a.finding.hostname}`}
+                        {subjectText(a.finding)}
+                        {a.finding.domain &&
+                          a.finding.hostname !== a.finding.domain.fqdn &&
+                          ` · ${a.finding.hostname}`}
                         {` · ${a.finding.ruleId}`}
                       </p>
                     </div>

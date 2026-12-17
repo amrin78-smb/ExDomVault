@@ -430,6 +430,7 @@ describe('GET /reports/summary', () => {
         findingId: expect.any(String),
         title: 'Due risk',
         domain: { id: w.b, fqdn: 'example.net' },
+        perimeter: null,
         reviewAt: at(5).toISOString(),
       },
     ]);
@@ -567,7 +568,7 @@ describe('GET /reports/findings.csv', () => {
     const resolved = await call('admin', `/reports/findings.csv?status=resolved&domainId=${w.c}`);
     const rows = parseCsv(await resolved.text(), 100);
     expect(rows).toHaveLength(3);
-    expect(rows[1]!.fields[12]).toBe('');
+    expect(rows[1]!.fields[REPORT_CSV_COLUMNS.indexOf('assignee')]).toBe('');
     await expect(call('admin', '/reports/findings.csv?severity=bad')).resolves.toMatchObject({
       status: 400,
     });

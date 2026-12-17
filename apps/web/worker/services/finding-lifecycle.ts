@@ -30,7 +30,8 @@ import {
   visibleTo,
   type FindingRow,
 } from './findings.ts';
-import { createScan, listProfiles, type ScanPolicy } from './scans.ts';
+import { createPerimeterScan } from './perimeter-scans.ts';
+import { createScan, getProfile, listProfiles, type ScanPolicy } from './scans.ts';
 import { refreshDueDates } from './sla.ts';
 
 const { findingComments, findingStatusHistory, findings, scanJobs, users } = schema;
@@ -436,6 +437,61 @@ async function activeJobFor(db: Database, domainId: string, profile: string) {
   return job;
 }
 
+/** The port of an `ip:port` / `[v6]:port` component, or null (other components have no port). */
+function componentPort(component: string): number | null {
+  const m = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[^\]]+\]):(\d{1,5})$/.exec(component);
+  return m?.[1] ? Number(m[1]) : null;
+}
+
+/**
+ * Reassess of a perimeter finding: a perimeter scan of the finding's IP only. A finding on a port in
+ * the quick profile's list is re-checked with a quick scan, anything else with a full sweep.
+ * createPerimeterScan enforces the kill switch, approved-network coverage and one active job per
+ * (target, profile); a duplicate returns the job already running.
+ */
+async function reassessPerimeterFinding(
+  db: Database,
+  finding: FindingRow,
+  targetId: string,
+  actor: Actor,
+  now: Date,
+  policy: ScanPolicy,
+): Promise<FindingReassessResponse> {
+  const quick = await getProfile(db, 'perimeter_quick', { includePerimeter: true });
+  const ports = (quick.config as { tcpPorts?: readonly number[] }).tcpPorts ?? [];
+  const port = componentPort(finding.component);
+  const mode = port !== null && ports.includes(port) ? 'quick' : 'full';
+  const profile = mode === 'quick' ? 'perimeter_quick' : 'perimeter_full';
+  try {
+    const jobId = await createPerimeterScan(
+      db,
+      targetId,
+      { mode, reason: `Reassess finding ${finding.id} (${finding.ruleId})` },
+      actor,
+      now,
+      policy,
+      { addresses: [finding.hostname], trigger: 'manual' },
+    );
+    return { scanJobId: jobId, profile, created: true };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409 && err.code === 'conflict') {
+      const [raced] = await db
+        .select({ id: scanJobs.id })
+        .from(scanJobs)
+        .where(
+          and(
+            eq(scanJobs.perimeterTargetId, targetId),
+            eq(scanJobs.profile, profile),
+            inArray(scanJobs.status, ['queued', 'claimed', 'running']),
+          ),
+        )
+        .limit(1);
+      if (raced) return { scanJobId: raced.id, profile, created: false };
+    }
+    throw err;
+  }
+}
+
 /**
  * POST /findings/:id/reassess — queues a scan of the finding's domain with the cheapest enabled
  * profile (passive < quick < standard < deep, then discovery for asset-inventory rules) that runs
@@ -453,6 +509,9 @@ export async function reassessFinding(
   policy: ScanPolicy,
 ): Promise<FindingReassessResponse> {
   const finding = await visibleFinding(db, user, id);
+  if (finding.perimeterTargetId) {
+    return reassessPerimeterFinding(db, finding, finding.perimeterTargetId, actor, now, policy);
+  }
   const rule = rules.find((r) => r.id === finding.ruleId);
   const profiles = (await listProfiles(db)).filter((p) => p.enabled);
   const profile = rule
@@ -470,11 +529,8 @@ export async function reassessFinding(
     ]);
   }
 
-  // perimeter: handled in Task 8
   const domainId = finding.domainId;
-  if (!domainId) {
-    throw new ApiError(409, 'conflict', 'Perimeter findings cannot be reassessed here.');
-  }
+  if (!domainId) throw new ApiError(409, 'conflict', 'The finding has no domain to re-check.');
 
   const existing = await activeJobFor(db, domainId, profile.key);
   if (existing) return { scanJobId: existing.id, profile: profile.key, created: false };

@@ -223,7 +223,7 @@ export const loadAdvisories: Loader<{ status: 'active' | 'all' }> = async (
     .select({ a: advisories, f: findings, fqdn: domains.fqdn })
     .from(advisories)
     .innerJoin(findings, eq(findings.id, advisories.findingId))
-    .innerJoin(domains, eq(domains.id, findings.domainId))
+    .leftJoin(domains, eq(domains.id, findings.domainId))
     .where(where)
     .orderBy(...ADVISORY_ORDER)
     .limit(limit);

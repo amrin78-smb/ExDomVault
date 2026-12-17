@@ -239,12 +239,14 @@ const report: MonthlyReport = {
       severity: 'high',
       riskScore: 80,
       domain: { id: DOMAIN_ID, fqdn: 'example.com' },
+      perimeter: null,
       hostname: 'shop.example.com',
       firstSeenAt: '2026-08-01T00:00:00.000Z',
       dueAt: '2026-08-31T00:00:00.000Z',
       overdue: true,
     },
   ],
+  topPerimeterTargets: [],
   topDomains: [
     {
       domain: { id: DOMAIN_ID, fqdn: 'example.com' },

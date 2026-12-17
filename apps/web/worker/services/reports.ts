@@ -23,11 +23,18 @@ import { alias } from 'drizzle-orm/pg-core';
 import { auditFilters, csvLine, UTF8_BOM } from '../lib/csv-export.ts';
 import { writeAudit } from './audit.ts';
 import type { Actor } from './domains.ts';
-import { findingFilters, orderFor } from './findings.ts';
+import {
+  findingFilters,
+  orderFor,
+  SUBJECT_COLUMNS_SQL,
+  SUBJECT_JOINS_SQL,
+  subjectOfRaw,
+  type RawSubjectRow,
+} from './findings.ts';
 import { asGrade } from './security-score.ts';
 import { readSlaPolicy } from './sla.ts';
 
-const { domains, findings, users } = schema;
+const { domains, findings, perimeterTargets, users } = schema;
 
 type User = Pick<CurrentUser, 'id' | 'role'>;
 type FindingStatus = (typeof FINDING_STATUSES)[number];
@@ -176,6 +183,26 @@ export async function reportSummary(
             limit 10`,
       );
 
+  const topPerimeterTargets = owner
+    ? []
+    : await rowsOf<{
+        id: string;
+        label: string;
+        criticality: Criticality;
+        open: number;
+        risk: number;
+        highest: Severity;
+      }>(
+        db,
+        sql`select t.id, t.label, t.criticality, count(*)::int as open,
+                   sum(f.risk_score)::int as risk, max(f.severity) as highest
+            from findings f join perimeter_targets t on t.id = f.perimeter_target_id
+            where f.status <> 'resolved'
+            group by t.id
+            order by risk desc, open desc, t.label
+            limit 10`,
+      );
+
   const byOwner = owner
     ? []
     : await rowsOf<{
@@ -239,16 +266,16 @@ export async function reportSummary(
         limit ${LIST_LIMIT}`,
   );
 
-  const risks = await rowsOf<{
-    id: string;
-    title: string;
-    domain_id: string;
-    fqdn: string;
-    review_at: Date | string;
-  }>(
+  const risks = await rowsOf<
+    RawSubjectRow & {
+      id: string;
+      title: string;
+      review_at: Date | string;
+    }
+  >(
     db,
-    sql`select f.id, f.title, f.domain_id, d.fqdn, f.accepted_risk_review_at as review_at
-        from findings f join domains d on d.id = f.domain_id
+    sql`select f.id, f.title, ${SUBJECT_COLUMNS_SQL}, f.accepted_risk_review_at as review_at
+        from findings f ${SUBJECT_JOINS_SQL}
         where ${vis} and f.status = 'accepted_risk'
           and f.accepted_risk_review_at <= ${ts(new Date(now.getTime() + REPORT_EXPIRY_DAYS.acceptedRisk * DAY_MS))}
         order by f.accepted_risk_review_at, f.id
@@ -286,6 +313,13 @@ export async function reportSummary(
     trend: trend.map((r) => ({ date: r.date, created: r.created, resolved: r.resolved })),
     topDomains: topDomains.map((r) => ({
       domain: { id: r.id, fqdn: r.fqdn },
+      criticality: r.criticality,
+      openFindings: r.open,
+      riskTotal: r.risk,
+      highestSeverity: r.highest,
+    })),
+    topPerimeterTargets: topPerimeterTargets.map((r) => ({
+      target: { targetId: r.id, label: r.label },
       criticality: r.criticality,
       openFindings: r.open,
       riskTotal: r.risk,
@@ -329,7 +363,7 @@ export async function reportSummary(
     acceptedRisksDue: risks.map((r) => ({
       findingId: r.id,
       title: r.title,
-      domain: { id: r.domain_id, fqdn: r.fqdn },
+      ...subjectOfRaw(r),
       reviewAt: toDate(r.review_at).toISOString(),
     })),
   };
@@ -461,6 +495,8 @@ export async function exportFindingsCsv(
         riskScore: findings.riskScore,
         status: findings.status,
         fqdn: domains.fqdn,
+        domainId: findings.domainId,
+        targetLabel: perimeterTargets.label,
         hostname: findings.hostname,
         component: findings.component,
         title: findings.title,
@@ -471,7 +507,8 @@ export async function exportFindingsCsv(
         businessOwner: domains.businessOwner,
       })
       .from(findings)
-      .innerJoin(domains, eq(domains.id, findings.domainId))
+      .leftJoin(domains, eq(domains.id, findings.domainId))
+      .leftJoin(perimeterTargets, eq(perimeterTargets.id, findings.perimeterTargetId))
       .leftJoin(assignee, eq(assignee.id, findings.assignedTo))
       .where(findingFilters(tx, user, q))
       .orderBy(...orderFor(q.sort))
@@ -487,7 +524,9 @@ export async function exportFindingsCsv(
         r.severity,
         r.riskScore,
         r.status,
+        r.domainId ? 'domain' : 'perimeter',
         r.fqdn,
+        r.domainId ? null : r.targetLabel,
         r.hostname,
         r.component,
         r.title,

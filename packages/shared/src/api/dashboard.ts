@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { assetRoleSchema } from '../domain/asset-roles.ts';
 import { severitySchema } from '../domain/severity.ts';
+import { subjectRefSchema } from './findings.ts';
 import { assetStatusSchema, assetSourceSchema } from './assets.ts';
 
 /**
@@ -84,7 +85,7 @@ export const dashboardResponseSchema = z.object({
       ruleId: z.string(),
       severity: severitySchema,
       riskScore: z.int(),
-      domain: ref,
+      ...subjectRefSchema.shape,
       hostname: z.string().nullable(),
       /** CVE ids named by the finding's evidence (SOFT-002), else empty. */
       cves: z.array(z.string()),

@@ -16,6 +16,7 @@ export const finding = (overrides: Partial<Finding> = {}): Finding => ({
   ruleVersion: 1,
   category: 'tls',
   domain: { id: DOMAIN_ID, fqdn: 'example.com' },
+  perimeter: null,
   hostname: 'shop.example.com',
   component: 'certificate:443',
   assetId: null,

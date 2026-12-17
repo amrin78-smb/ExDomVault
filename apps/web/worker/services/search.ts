@@ -18,6 +18,12 @@ import {
   softwareGroups,
   softwareVisibility,
 } from './dashboard.ts';
+import {
+  SUBJECT_COLUMNS_SQL,
+  SUBJECT_JOINS_SQL,
+  subjectOfRaw,
+  type RawSubjectRow,
+} from './findings.ts';
 import { loadSoftwareIntel } from './software.ts';
 
 /**
@@ -189,11 +195,13 @@ export async function search(db: Database, user: User, q: string): Promise<Searc
     : Promise.resolve([]);
 
   const findingsP = readFindings
-    ? rowsOf<{ id: string; title: string; severity: Severity; domain_id: string; fqdn: string }>(
+    ? rowsOf<RawSubjectRow & { id: string; title: string; severity: Severity }>(
         db,
-        sql`select f.id, f.title, f.severity, f.domain_id, d.fqdn
-            from findings f join domains d on d.id = f.domain_id
-            where ${findingVisibility(user)} and f.title ilike ${like}
+        sql`select f.id, f.title, f.severity, ${SUBJECT_COLUMNS_SQL}
+            from findings f ${SUBJECT_JOINS_SQL}
+            where ${findingVisibility(user)}
+              and (f.title ilike ${like}
+                   or (f.perimeter_target_id is not null and f.hostname ilike ${like}))
             order by ${relevance(sql`f.title`, term)}, f.id
             limit ${LIMIT}`,
       )
@@ -238,7 +246,7 @@ export async function search(db: Database, user: User, q: string): Promise<Searc
       id: r.id,
       title: r.title,
       severity: r.severity,
-      domain: { id: r.domain_id, fqdn: r.fqdn },
+      ...subjectOfRaw(r),
     })),
   };
 }

@@ -14,6 +14,7 @@ import {
   type FindingSummaryResponse,
   type RiskInputsDto,
   type RuleCatalogueEntry,
+  type SubjectRef,
   isOverdue,
 } from '@exdomainvault/shared';
 import {
@@ -24,6 +25,7 @@ import {
   eq,
   ilike,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
@@ -36,8 +38,17 @@ import { alias } from 'drizzle-orm/pg-core';
 import { ApiError } from '../lib/errors.ts';
 import { overdueAt } from './sla.ts';
 
-const { advisories, assets, domains, findingComments, findingStatusHistory, findings, users } =
-  schema;
+const {
+  advisories,
+  assets,
+  domains,
+  findingComments,
+  findingStatusHistory,
+  findings,
+  perimeterGroups,
+  perimeterTargets,
+  users,
+} = schema;
 
 export type FindingRow = typeof findings.$inferSelect;
 type AdvisoryRow = typeof advisories.$inferSelect;
@@ -59,9 +70,56 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 type UserRef = { id: string; email: string; displayName: string | null };
 
+/** The subject (domain or perimeter target) columns selected by every findings read model. */
+export const subjectColumns = {
+  domainFqdn: domains.fqdn,
+  targetLabel: perimeterTargets.label,
+  groupName: perimeterGroups.name,
+};
+
+/** Subject of a finding: exactly one of `domain` / `perimeter` is set (check findings_one_subject). */
+export function subjectOf(
+  f: { domainId: string | null; perimeterTargetId: string | null },
+  s: { domainFqdn: string | null; targetLabel: string | null; groupName: string | null },
+): SubjectRef {
+  if (f.domainId) return { domain: { id: f.domainId, fqdn: s.domainFqdn ?? '' }, perimeter: null };
+  return {
+    domain: null,
+    perimeter: {
+      targetId: f.perimeterTargetId ?? '',
+      label: s.targetLabel ?? '',
+      groupName: s.groupName ?? null,
+    },
+  };
+}
+
+/** SQL (raw queries over `findings f`): joins that make `subjectOfRaw` columns available. */
+export const SUBJECT_JOINS_SQL = sql`left join domains d on d.id = f.domain_id
+            left join perimeter_targets pt on pt.id = f.perimeter_target_id
+            left join perimeter_groups pg on pg.id = pt.group_id`;
+/** SQL (raw queries): the columns `subjectOfRaw` reads (needs SUBJECT_JOINS_SQL). */
+export const SUBJECT_COLUMNS_SQL = sql`f.domain_id, d.fqdn, f.perimeter_target_id,
+                   pt.label as target_label, pg.name as group_name`;
+
+export interface RawSubjectRow {
+  domain_id: string | null;
+  fqdn: string | null;
+  perimeter_target_id: string | null;
+  target_label: string | null;
+  group_name: string | null;
+}
+
+/** Subject of a finding from a raw-SQL row (see SUBJECT_COLUMNS_SQL). */
+export function subjectOfRaw(r: RawSubjectRow): SubjectRef {
+  return subjectOf(
+    { domainId: r.domain_id, perimeterTargetId: r.perimeter_target_id },
+    { domainFqdn: r.fqdn, targetLabel: r.target_label, groupName: r.group_name },
+  );
+}
+
 /** Related rows a finding DTO needs besides the finding itself. */
 export interface FindingRefs {
-  domain: { id: string; fqdn: string };
+  subject: SubjectRef;
   assignee: UserRef | null;
   approver: UserRef | null;
 }
@@ -90,7 +148,7 @@ export function toFindingDto(
     ruleId: row.ruleId,
     ruleVersion: row.ruleVersion,
     category: row.category as Finding['category'],
-    domain: refs.domain,
+    ...refs.subject,
     hostname: row.hostname,
     component: row.component,
     assetId: row.assetId,
@@ -124,7 +182,7 @@ function findingQuery(db: Database) {
   return db
     .select({
       f: findings,
-      domainFqdn: domains.fqdn,
+      ...subjectColumns,
       assignee: {
         id: assigneeUser.id,
         email: assigneeUser.email,
@@ -137,7 +195,9 @@ function findingQuery(db: Database) {
       },
     })
     .from(findings)
-    .innerJoin(domains, eq(domains.id, findings.domainId))
+    .leftJoin(domains, eq(domains.id, findings.domainId))
+    .leftJoin(perimeterTargets, eq(perimeterTargets.id, findings.perimeterTargetId))
+    .leftJoin(perimeterGroups, eq(perimeterGroups.id, perimeterTargets.groupId))
     .leftJoin(assigneeUser, eq(assigneeUser.id, findings.assignedTo))
     .leftJoin(approverUser, eq(approverUser.id, findings.acceptedRiskApprovedBy));
 }
@@ -148,8 +208,7 @@ function joinRowToDto(r: FindingJoinRow, rules: readonly Rule[], now?: Date): Fi
   return toFindingDto(
     r.f,
     {
-      // perimeter: handled in Task 8 (the inner join on domains guarantees a domain finding here)
-      domain: { id: r.f.domainId ?? '', fqdn: r.domainFqdn },
+      subject: subjectOf(r.f, r),
       assignee: r.assignee?.id ? r.assignee : null,
       approver: r.approver?.id ? r.approver : null,
     },
@@ -232,6 +291,11 @@ export function findingFilters(
     q.severity ? eq(findings.severity, q.severity) : undefined,
     q.category ? eq(findings.category, q.category) : undefined,
     q.domainId ? eq(findings.domainId, q.domainId.toLowerCase()) : undefined,
+    q.perimeterTargetId
+      ? eq(findings.perimeterTargetId, q.perimeterTargetId.toLowerCase())
+      : undefined,
+    q.subject === 'domain' ? isNotNull(findings.domainId) : undefined,
+    q.subject === 'perimeter' ? isNotNull(findings.perimeterTargetId) : undefined,
     q.ruleId ? eq(findings.ruleId, q.ruleId.toUpperCase()) : undefined,
     assigneeFilter(q.assignee, user),
     q.overdue === 'true' ? overdueAt(now) : q.overdue === 'false' ? not(overdueAt(now)) : undefined,
@@ -391,10 +455,12 @@ export async function listAdvisories(
   const where = advisoryListWhere(db, user, q.status);
   const [rows, [totalRow]] = await Promise.all([
     db
-      .select({ a: advisories, f: findings, domainFqdn: domains.fqdn })
+      .select({ a: advisories, f: findings, ...subjectColumns })
       .from(advisories)
       .innerJoin(findings, eq(findings.id, advisories.findingId))
-      .innerJoin(domains, eq(domains.id, findings.domainId))
+      .leftJoin(domains, eq(domains.id, findings.domainId))
+      .leftJoin(perimeterTargets, eq(perimeterTargets.id, findings.perimeterTargetId))
+      .leftJoin(perimeterGroups, eq(perimeterGroups.id, perimeterTargets.groupId))
       .where(where)
       .orderBy(...ADVISORY_ORDER)
       .limit(q.pageSize)
@@ -406,7 +472,7 @@ export async function listAdvisories(
       .where(where),
   ]);
   return {
-    items: rows.map(({ a, f, domainFqdn }) => ({
+    items: rows.map(({ a, f, ...s }) => ({
       ...toAdvisoryDto(a),
       finding: {
         id: f.id,
@@ -414,8 +480,7 @@ export async function listAdvisories(
         title: f.title,
         severity: f.severity,
         status: f.status,
-        // perimeter: handled in Task 8 (the inner join on domains guarantees a domain finding here)
-        domain: { id: f.domainId ?? '', fqdn: domainFqdn },
+        ...subjectOf(f, s),
         hostname: f.hostname,
         riskScore: f.riskScore,
       },

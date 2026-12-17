@@ -48,6 +48,7 @@ export const reportSummary = (
   },
   trendDays: 30,
   trend: trend(),
+  topPerimeterTargets: [],
   topDomains: [
     {
       domain: { id: DOMAIN_ID, fqdn: 'example.com' },
@@ -128,6 +129,7 @@ export const reportSummary = (
       findingId: FINDING_ID,
       title: 'Certificate expires within 14 days',
       domain: { id: DOMAIN_ID, fqdn: 'example.com' },
+      perimeter: null,
       reviewAt: '2026-10-20T00:00:00.000Z',
     },
   ],

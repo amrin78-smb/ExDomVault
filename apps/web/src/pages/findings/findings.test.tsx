@@ -27,6 +27,32 @@ describe('Findings list', () => {
     expect(calls.some((c) => c.path === '/api/v1/findings')).toBe(true);
   });
 
+  it('renders a perimeter finding as IP · group linking to the target, and toggles Perimeter only', async () => {
+    const TARGET = '7d1f3a52-8c4e-4b6a-9d20-5e6f7a8b9c0d';
+    const perimeterFinding = finding({
+      title: 'RDP exposed',
+      domain: null,
+      perimeter: { targetId: TARGET, label: 'Edge firewall', groupName: 'HQ' },
+      hostname: '8.8.8.8',
+    });
+    const calls = stubApi('viewer', {
+      'GET /api/v1/findings': ok(page([perimeterFinding])),
+      'GET /api/v1/findings?subject=perimeter': ok(page([perimeterFinding])),
+    });
+    renderAt('/findings');
+    const row = (await screen.findByRole('link', { name: 'RDP exposed' })).closest('tr');
+    if (!row) throw new Error('row missing');
+    expect(within(row).getByRole('link', { name: '8.8.8.8 · HQ' })).toHaveAttribute(
+      'href',
+      `/perimeter/targets/${TARGET}`,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Perimeter only' }));
+    expect(
+      await screen.findByRole('button', { name: 'Clear filter Perimeter only' }),
+    ).toBeVisible();
+    expect(calls.map((c) => c.path)).toContain('/api/v1/findings?subject=perimeter');
+  });
+
   it('applies filters, search and sort through the query string', async () => {
     const calls = stubApi('analyst', {
       'GET /api/v1/findings': ok(page([finding()])),
@@ -64,6 +90,27 @@ describe('Findings list', () => {
     expect(await screen.findByText('Domain: example.com')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Clear filter Domain: example.com' }));
     expect(await screen.findByRole('link', { name: 'Other' })).toBeInTheDocument();
+  });
+
+  it('shows the perimeter target on the finding detail page', async () => {
+    const TARGET = '7d1f3a52-8c4e-4b6a-9d20-5e6f7a8b9c0d';
+    stubApi('viewer', {
+      [`GET /api/v1/findings/${FINDING_ID}`]: ok(
+        detailOf({
+          finding: finding({
+            domain: null,
+            perimeter: { targetId: TARGET, label: 'Edge firewall', groupName: 'HQ' },
+            hostname: '8.8.8.8',
+          }),
+        }),
+      ),
+    });
+    renderAt(`/findings/${FINDING_ID}`);
+    expect(await screen.findByText(/Perimeter target/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '8.8.8.8 · HQ' })).toHaveAttribute(
+      'href',
+      `/perimeter/targets/${TARGET}`,
+    );
   });
 
   it('paginates', async () => {

@@ -13,6 +13,12 @@ import {
 } from '@exdomainvault/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { rowsOf } from '../lib/db.ts';
+import {
+  SUBJECT_COLUMNS_SQL,
+  SUBJECT_JOINS_SQL,
+  subjectOfRaw,
+  type RawSubjectRow,
+} from './findings.ts';
 import { assetRolesFor } from './asset-roles.ts';
 import { SUMMARY_GROUP_LIMIT, statusComputer } from './software.ts';
 
@@ -238,22 +244,22 @@ export async function dashboard(
 
   // Remediation queue: actionable findings (accepted risks are excluded — they are not to-dos).
   const remediationRows = readFindings
-    ? rowsOf<{
-        id: string;
-        title: string;
-        rule_id: string;
-        severity: Severity;
-        risk_score: number;
-        domain_id: string;
-        fqdn: string;
-        hostname: string | null;
-        asset_id: string | null;
-        cve: string | null;
-      }>(
+    ? rowsOf<
+        RawSubjectRow & {
+          id: string;
+          title: string;
+          rule_id: string;
+          severity: Severity;
+          risk_score: number;
+          hostname: string | null;
+          asset_id: string | null;
+          cve: string | null;
+        }
+      >(
         db,
-        sql`select f.id, f.title, f.rule_id, f.severity, f.risk_score, f.domain_id, d.fqdn,
+        sql`select f.id, f.title, f.rule_id, f.severity, f.risk_score, ${SUBJECT_COLUMNS_SQL},
                    f.hostname, f.asset_id, f.evidence->>'cveId' as cve
-            from findings f join domains d on d.id = f.domain_id
+            from findings f ${SUBJECT_JOINS_SQL}
             where ${fVis} and f.status in ('open', 'acknowledged', 'remediation_in_progress')
             order by f.risk_score desc, f.severity desc, f.first_seen_at, f.id
             limit ${LIST_LIMIT}`,
@@ -488,7 +494,7 @@ export async function dashboard(
       ruleId: r.rule_id,
       severity: r.severity,
       riskScore: Number(r.risk_score),
-      domain: { id: r.domain_id, fqdn: r.fqdn },
+      ...subjectOfRaw(r),
       hostname: r.hostname,
       cves: r.cve !== null && CVE_RE.test(r.cve) ? [r.cve] : [],
       assetRole: r.asset_id === null ? null : (roles.get(r.asset_id) ?? 'unclassified'),

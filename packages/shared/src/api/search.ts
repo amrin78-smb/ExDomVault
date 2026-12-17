@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { severitySchema } from '../domain/severity.ts';
+import { subjectRefSchema } from './findings.ts';
 
 /**
  * Global search (Milestone 13, top bar / Ctrl+K). `GET /api/v1/search?q=` (any of `domains:read`,
@@ -48,7 +49,12 @@ export const searchResponseSchema = z.object({
   ),
   vulnerabilities: z.array(z.object({ cve: z.string(), kev: z.boolean(), affectedHosts: z.int() })),
   findings: z.array(
-    z.object({ id: z.uuid(), title: z.string(), severity: severitySchema, domain: ref }),
+    z.object({
+      id: z.uuid(),
+      title: z.string(),
+      severity: severitySchema,
+      ...subjectRefSchema.shape,
+    }),
   ),
 });
 export type SearchResponse = z.infer<typeof searchResponseSchema>;

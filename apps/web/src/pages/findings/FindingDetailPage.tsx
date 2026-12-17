@@ -17,6 +17,7 @@ import {
   EXPOSURE_LABELS,
   historyReasonLabel,
 } from '../../components/findings/labels.ts';
+import { SubjectLink } from '../../components/findings/SubjectLink.tsx';
 import { RiskScore } from '../../components/findings/RiskScore.tsx';
 import { Card } from '../../components/ui/Card.tsx';
 import { useCollapseAll } from '../../components/ui/CollapseAllControls.tsx';
@@ -85,13 +86,9 @@ function FindingDetail({
           </span>
         </div>
         <p className="mt-2 text-sm text-fg-muted">
-          <Link
-            to={`/domains/${finding.domain.id}`}
-            className="font-mono text-sky-800 hover:underline"
-          >
-            {finding.domain.fqdn}
-          </Link>
-          {finding.hostname !== finding.domain.fqdn && (
+          {finding.perimeter && <span className="text-fg-subtle">Perimeter target </span>}
+          <SubjectLink subject={finding} hostname={finding.hostname} />
+          {finding.domain && finding.hostname !== finding.domain.fqdn && (
             <>
               {' '}
               · host <span className="font-mono">{finding.hostname}</span>

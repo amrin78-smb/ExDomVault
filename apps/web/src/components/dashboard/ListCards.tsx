@@ -9,6 +9,7 @@ import { Link } from 'react-router';
 import { formatDate, formatDateTime } from '../../lib/format.ts';
 import type { AsyncState } from '../../lib/use-async.ts';
 import { ScanStatusBadge } from '../scans/ScanStatusBadge.tsx';
+import { subjectText } from '../findings/subject.ts';
 import { Card } from '../ui/Card.tsx';
 import { ProportionBar } from '../ui/ProportionBar.tsx';
 import { SeverityBadge } from '../ui/SeverityBadge.tsx';
@@ -43,7 +44,7 @@ export function TopRemediationCard({ state, onRetry }: { state: Dash; onRetry: (
               {d.topRemediation.map((f) => {
                 const subtitle = [
                   f.cves[0],
-                  f.hostname ?? f.domain.fqdn,
+                  f.hostname ?? subjectText(f),
                   f.assetRole ? ASSET_ROLE_LABELS[f.assetRole] : null,
                 ]
                   .filter(Boolean)

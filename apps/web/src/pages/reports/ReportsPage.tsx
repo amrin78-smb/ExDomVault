@@ -5,6 +5,7 @@ import {
   compareSeverityDesc,
   type ReportSummaryResponse,
 } from '@exdomainvault/shared';
+import { SubjectLink } from '../../components/findings/SubjectLink.tsx';
 import { RefreshCw } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -525,7 +526,9 @@ function AcceptedRisksDue({
               {r.title}
             </Link>
           </td>
-          <td className={cell}>{domainLink(r.domain)}</td>
+          <td className={cell}>
+            <SubjectLink subject={r} />
+          </td>
           <td className={`${cell} whitespace-nowrap`}>{formatDate(r.reviewAt)}</td>
           <td className="py-2 text-right">
             <DaysLeft days={daysBetween(generatedAt, r.reviewAt)} kind="review" />

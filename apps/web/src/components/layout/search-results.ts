@@ -93,7 +93,7 @@ export function toSearchGroups(res: SearchResponse): SearchGroup[] {
       items: res.findings.map((f) => ({
         key: `finding:${f.id}`,
         label: f.title,
-        detail: f.domain.fqdn,
+        detail: f.domain?.fqdn ?? f.perimeter?.label ?? '',
         to: `/findings/${f.id}`,
         severity: f.severity,
       })),

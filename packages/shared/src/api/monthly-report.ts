@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { gradeSchema } from '../domain/security-score.ts';
 import { criticalitySchema, severitySchema } from '../domain/severity.ts';
+import { subjectRefSchema } from './findings.ts';
 import { gradeDistributionSchema } from './scores.ts';
 import { slaPolicySchema } from './sla.ts';
 
@@ -78,7 +79,7 @@ export const monthlyReportSchema = z.object({
       title: z.string(),
       severity: severitySchema,
       riskScore: z.int(),
-      domain: domainRef,
+      ...subjectRefSchema.shape,
       hostname: z.string(),
       firstSeenAt: isoDateTime,
       dueAt: isoDateTime.nullable(),
@@ -97,6 +98,18 @@ export const monthlyReportSchema = z.object({
       grade: gradeSchema.nullable(),
     }),
   ),
+  /** Perimeter targets by total risk score of findings open at month end, ≤ 10. */
+  topPerimeterTargets: z
+    .array(
+      z.object({
+        target: z.object({ targetId: z.uuid(), label: z.string() }),
+        criticality: criticalitySchema,
+        openFindings: z.int(),
+        riskTotal: z.int(),
+        highestSeverity: severitySchema,
+      }),
+    )
+    .default([]),
   securityScore: z.object({
     /** Domains with a score snapshot on or before the last day of the month. */
     scoredDomains: z.int(),

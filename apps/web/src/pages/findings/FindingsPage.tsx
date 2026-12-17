@@ -15,6 +15,8 @@ import { BulkFindingActions } from '../../components/findings/BulkFindingActions
 import { BULK_PERMISSIONS, bulkResultText } from '../../components/findings/lifecycle.ts';
 import { FindingStatusBadge } from '../../components/findings/FindingStatusBadge.tsx';
 import { CATEGORY_LABELS, SORT_LABELS, userLabel } from '../../components/findings/labels.ts';
+import { SubjectLink } from '../../components/findings/SubjectLink.tsx';
+import { subjectText } from '../../components/findings/subject.ts';
 import { Pagination } from '../../components/findings/Pagination.tsx';
 import { ExportCsvButton } from '../../components/reports/ExportCsvButton.tsx';
 import { RiskScore } from '../../components/findings/RiskScore.tsx';
@@ -37,6 +39,8 @@ const FILTER_KEYS = [
   'category',
   'assignee',
   'domainId',
+  'perimeterTargetId',
+  'subject',
   'ruleId',
   'q',
   'overdue',
@@ -89,7 +93,7 @@ export function FindingsPage() {
   const domainId = params.get('domainId');
   const domainLabel =
     state.status === 'success'
-      ? (state.data.items.find((f) => f.domain.id === domainId)?.domain.fqdn ?? 'selected domain')
+      ? (state.data.items.find((f) => f.domain?.id === domainId)?.domain?.fqdn ?? 'selected domain')
       : 'selected domain';
 
   return (
@@ -199,6 +203,15 @@ export function FindingsPage() {
               <option value="false">Not overdue</option>
             </select>
           </label>
+          <Button
+            type="button"
+            aria-pressed={params.get('subject') === 'perimeter'}
+            onClick={() =>
+              setParam('subject', params.get('subject') === 'perimeter' ? '' : 'perimeter')
+            }
+          >
+            Perimeter only
+          </Button>
           <label className="text-xs text-fg-muted">
             <span className="mb-1 block">Sort</span>
             <select
@@ -217,12 +230,18 @@ export function FindingsPage() {
           </label>
         </div>
 
-        {(domainId ?? params.get('ruleId')) && (
+        {(domainId ?? params.get('ruleId') ?? params.get('subject')) && (
           <div className="mb-4 flex flex-wrap gap-2">
             {domainId && (
               <FilterChip
                 label={`Domain: ${domainLabel}`}
                 onClear={() => setParam('domainId', '')}
+              />
+            )}
+            {params.get('subject') && (
+              <FilterChip
+                label={params.get('subject') === 'perimeter' ? 'Perimeter only' : 'Domains only'}
+                onClear={() => setParam('subject', '')}
               />
             )}
             {params.get('ruleId') && (
@@ -359,8 +378,16 @@ export function FindingsPage() {
                         <div className="font-mono text-xs text-fg-subtle">{f.ruleId}</div>
                       </td>
                       <td className="py-2.5 pr-4">
-                        <div className="font-mono text-fg">{f.domain.fqdn}</div>
-                        {f.hostname !== f.domain.fqdn && (
+                        {f.perimeter ? (
+                          <SubjectLink
+                            subject={f}
+                            hostname={f.hostname}
+                            className="font-mono text-sky-800 hover:underline"
+                          />
+                        ) : (
+                          <div className="font-mono text-fg">{subjectText(f)}</div>
+                        )}
+                        {f.domain && f.hostname !== f.domain.fqdn && (
                           <div className="font-mono text-xs text-fg-subtle">{f.hostname}</div>
                         )}
                       </td>

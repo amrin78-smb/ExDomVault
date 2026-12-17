@@ -17,6 +17,12 @@ import { desc, eq, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../lib/errors.ts';
 import { writeAudit } from './audit.ts';
 import type { Actor } from './domains.ts';
+import {
+  SUBJECT_COLUMNS_SQL,
+  SUBJECT_JOINS_SQL,
+  subjectOfRaw,
+  type RawSubjectRow,
+} from './findings.ts';
 import { asGrade } from './security-score.ts';
 import { readSlaPolicy } from './sla.ts';
 
@@ -141,25 +147,25 @@ export async function buildMonthlyReport(
         group by 1`,
   );
 
-  const topFindings = await rowsOf<{
-    id: string;
-    rule_id: string;
-    title: string;
-    severity: Severity;
-    risk_score: number;
-    domain_id: string;
-    fqdn: string;
-    hostname: string;
-    first_seen_at: Date | string;
-    due_at: Date | string | null;
-    accepted: boolean;
-  }>(
+  const topFindings = await rowsOf<
+    RawSubjectRow & {
+      id: string;
+      rule_id: string;
+      title: string;
+      severity: Severity;
+      risk_score: number;
+      hostname: string;
+      first_seen_at: Date | string;
+      due_at: Date | string | null;
+      accepted: boolean;
+    }
+  >(
     db,
-    sql`select f.id, f.rule_id, f.title, f.severity, f.risk_score, f.domain_id, d.fqdn, f.hostname,
+    sql`select f.id, f.rule_id, f.title, f.severity, f.risk_score, ${SUBJECT_COLUMNS_SQL}, f.hostname,
                f.first_seen_at, f.due_at, (e.to_status = 'accepted_risk') as accepted
         from ${statusAtEnd(end)} e
         join findings f on f.id = e.finding_id
-        join domains d on d.id = f.domain_id
+        ${SUBJECT_JOINS_SQL}
         where e.to_status <> 'resolved'
         order by f.risk_score desc, f.severity desc, f.first_seen_at, f.id
         limit ${TOP}`,
@@ -187,6 +193,26 @@ export async function buildMonthlyReport(
         where e.to_status <> 'resolved'
         group by d.id
         order by risk desc, open desc, d.fqdn
+        limit ${TOP}`,
+  );
+
+  const topPerimeterTargets = await rowsOf<{
+    id: string;
+    label: string;
+    criticality: Criticality;
+    open: number;
+    risk: number;
+    highest: Severity;
+  }>(
+    db,
+    sql`select t.id, t.label, t.criticality, count(*)::int as open,
+               sum(f.risk_score)::int as risk, max(f.severity) as highest
+        from ${statusAtEnd(end)} e
+        join findings f on f.id = e.finding_id
+        join perimeter_targets t on t.id = f.perimeter_target_id
+        where e.to_status <> 'resolved'
+        group by t.id
+        order by risk desc, open desc, t.label
         limit ${TOP}`,
   );
 
@@ -314,7 +340,7 @@ export async function buildMonthlyReport(
         title: r.title,
         severity: r.severity,
         riskScore: Number(r.risk_score),
-        domain: { id: r.domain_id, fqdn: r.fqdn },
+        ...subjectOfRaw(r),
         hostname: r.hostname,
         firstSeenAt: iso(r.first_seen_at),
         dueAt,
@@ -329,6 +355,13 @@ export async function buildMonthlyReport(
       riskTotal: Number(r.risk),
       highestSeverity: r.highest,
       grade: asGrade(r.grade),
+    })),
+    topPerimeterTargets: topPerimeterTargets.map((r) => ({
+      target: { targetId: r.id, label: r.label },
+      criticality: r.criticality,
+      openFindings: Number(r.open),
+      riskTotal: Number(r.risk),
+      highestSeverity: r.highest,
     })),
     securityScore: {
       scoredDomains: graded.length,

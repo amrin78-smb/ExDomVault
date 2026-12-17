@@ -67,12 +67,30 @@ export const acceptedRiskSchema = z.object({
   reviewAt: isoDateTime,
 });
 
+/**
+ * What a finding is about: a domain, or a perimeter target (an IP address, optionally in a group).
+ * Exactly one of `domain` / `perimeter` is non-null.
+ */
+export const domainSubjectSchema = z.object({ id: z.uuid(), fqdn: z.string() });
+export const perimeterSubjectSchema = z.object({
+  targetId: z.uuid(),
+  label: z.string(),
+  groupName: z.string().nullable(),
+});
+export type PerimeterSubject = z.infer<typeof perimeterSubjectSchema>;
+export const subjectRefSchema = z.object({
+  domain: domainSubjectSchema.nullable(),
+  /** Defaults to null so stored documents written before perimeter scanning (monthly reports) still parse. */
+  perimeter: perimeterSubjectSchema.nullable().default(null),
+});
+export type SubjectRef = z.infer<typeof subjectRefSchema>;
+
 export const findingSchema = z.object({
   id: z.uuid(),
   ruleId: z.string(),
   ruleVersion: z.int(),
   category: ruleCategorySchema,
-  domain: z.object({ id: z.uuid(), fqdn: z.string() }),
+  ...subjectRefSchema.shape,
   hostname: z.string(),
   component: z.string(),
   assetId: z.uuid().nullable(),
@@ -172,6 +190,9 @@ export const findingListQuerySchema = z.object({
   severity: severitySchema.optional(),
   category: ruleCategorySchema.optional(),
   domainId: z.uuid().optional(),
+  perimeterTargetId: z.uuid().optional(),
+  /** Only findings about domains, or only findings about perimeter targets. */
+  subject: z.enum(['domain', 'perimeter']).optional(),
   ruleId: z.string().max(20).optional(),
   /** `me`, `unassigned` or a user id. */
   assignee: z.union([z.literal('me'), z.literal('unassigned'), z.uuid()]).optional(),
@@ -203,6 +224,7 @@ export const advisoryListItemSchema = advisorySchema.extend({
     severity: true,
     status: true,
     domain: true,
+    perimeter: true,
     hostname: true,
     riskScore: true,
   }),
