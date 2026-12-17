@@ -251,6 +251,21 @@ describe('HTTP-005 software version disclosure', () => {
     expect(run(http005, [httpsOk()])).toEqual({ findings: [], checked: [] });
   });
 
+  it('perimeter: the hostname is the unbracketed IPv6 address, like the other perimeter rules', () => {
+    const ip = '2606:4700::1111';
+    const perimeter = { targetId: 't-1', label: 'Edge', addresses: [ip], expectedPorts: [] };
+    const obs = httpsOk(`[${ip}]`, {}, { server: 'Apache/2.4.41' });
+    const out = http005.evaluate(
+      input({ http: [obs] }, {}, { checks: ['perimeter_web'], perimeter }),
+    );
+    expect(out.findings.map((f) => f.hostname)).toEqual([ip]);
+    const clean = httpsOk(`[${ip}]`, {}, { server: 'nginx' });
+    expect(
+      http005.evaluate(input({ http: [clean] }, {}, { checks: ['perimeter_web'], perimeter }))
+        .checked,
+    ).toEqual([{ hostname: ip, component: 'version-disclosure' }]);
+  });
+
   it('version pattern', () => {
     expect(disclosesVersion('Microsoft-IIS/10.0')).toBe(true);
     expect(disclosesVersion('nginx')).toBe(false);

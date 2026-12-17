@@ -447,6 +447,10 @@ export const http005: Rule = {
   evaluate(input) {
     const out: RuleOutcome = { findings: [], checked: [] };
     for (const g of groupByHost(input.current.http)) {
+      // Perimeter findings use the bare IP as hostname (as EXP/PERIM/SOFT do), not the URL's `[v6]`.
+      const hostname = input.context.perimeter
+        ? g.hostname.replace(/^\[(.*)\]$/, '$1')
+        : g.hostname;
       const disclosures: { url: string; server: string | null; xPoweredBy: string | null }[] = [];
       let cleanSuccess = false;
       for (const o of [...g.https, ...g.http]) {
@@ -469,8 +473,8 @@ export const http005: Rule = {
           .flatMap((d) => [d.server, d.xPoweredBy])
           .filter((v): v is string => v !== null && disclosesVersion(v));
         out.findings.push(
-          web(g.hostname, 'version-disclosure', {
-            title: `Software version disclosed by ${g.hostname}`,
+          web(hostname, 'version-disclosure', {
+            title: `Software version disclosed by ${hostname}`,
             description: `HTTP response headers reveal software versions (${[...new Set(values)].join('; ')}). This is information disclosure that helps an attacker look up known issues for that version; it does not confirm that the version is vulnerable or that the server was attacked.`,
             severity: 'informational',
             confidence: 'high',
@@ -478,7 +482,7 @@ export const http005: Rule = {
           }),
         );
       } else if (cleanSuccess) {
-        out.checked.push({ hostname: g.hostname, component: 'version-disclosure' });
+        out.checked.push({ hostname, component: 'version-disclosure' });
       }
     }
     return out;
