@@ -1,7 +1,8 @@
 """``perimeter_web``: IP-literal HTTP/TLS probes of the open web ports of a perimeter address.
 
 Network tier, perimeter jobs only. For each open port whose identified service is a web service
-(``http``, ``https``, ``ssl/http``, ``http-proxy``) or whose number is a common web/admin port
+(any Nmap name containing ``http``: ``http``, ``https``, ``http-proxy``, ``http-alt``,
+``https-alt``, also with the ``ssl/`` tunnel prefix) or whose number is a common web/admin port
 (:data:`WEB_PORTS`), at most :data:`MAX_WEB_PORTS` per address:
 
 1. One TLS handshake **without SNI** (``server_hostname=None``, non-verifying context: there is no
@@ -60,10 +61,16 @@ def _no_sni_context() -> ssl.SSLContext:
     return ctx
 
 
+def _is_web_service(service: str | None) -> bool:
+    """Nmap names a web service ``http``, ``https``, ``http-proxy``, ``http-alt``, ``https-alt`` …,
+    optionally with the ``ssl/`` tunnel prefix or a trailing ``?`` (uncertain match): any name
+    containing ``http``."""
+    name = (service or "").strip().lower().removeprefix("ssl/").removesuffix("?")
+    return name in WEB_SERVICES or "http" in name
+
+
 def is_web_port(result: PortResult) -> bool:
-    return result.state == "open" and (
-        (result.service or "").lower() in WEB_SERVICES or result.port in WEB_PORTS
-    )
+    return result.state == "open" and (_is_web_service(result.service) or result.port in WEB_PORTS)
 
 
 def _authority(ip: str, port: int) -> str:

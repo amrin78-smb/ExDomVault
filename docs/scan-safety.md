@@ -246,7 +246,8 @@ without any domain. Worker code: `worker/app/perimeter.py` (`PerimeterPolicy`),
   `evidence.serviceIdentification: "failed"`; the rules and the evaluation baseline also count any
   `partial` open port as open, so a failed stage 2 never resolves a finding. `<extraports>` counts
   are read from their `count` attribute; counts exceeding the range fail the check (`nmap_output_invalid`).
-- **`perimeter_web`.** For open ports whose service is `http`, `https`, `ssl/http` or `http-proxy`, or
+- **`perimeter_web`.** For open ports whose Nmap service name contains `http` (`http`, `https`,
+  `http-proxy`, `http-alt`, `https-alt`, also with the `ssl/` prefix), or
   whose number is 80, 443, 541, 4443, 8080, 8443, 8888 or 10443 (at most 32 per address): one TLS
   handshake with **no SNI** (`server_hostname=None`, non-verifying context) through
   `net.connect_tcp`, then one `GET /` over HTTPS (no SNI) or plain HTTP, `Host: <ip>:<port>`.

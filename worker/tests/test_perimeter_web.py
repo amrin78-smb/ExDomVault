@@ -135,6 +135,14 @@ def test_web_service_on_an_unusual_port_is_probed(fake):
     assert [o["url"] for o in out] == [f"http://{IP}:33333/"]
 
 
+@pytest.mark.parametrize(
+    "service", ["ssl/https", "https-alt", "http-alt", "ssl/http-alt", "HTTPS?"]
+)
+def test_nmap_web_service_names_are_probed(fake, service):
+    out = run([open_port(33333, service)])
+    assert [o["url"].rsplit(":", 1)[1] for o in out] == ["33333/"]
+
+
 def test_ipv6_urls_and_host_headers_are_bracketed(fake):
     (http,) = run([open_port(80, ip=IP6)], ip=IP6)
     assert http["url"] == f"http://[{IP6}]:80/"
