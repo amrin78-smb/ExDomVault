@@ -283,6 +283,7 @@ describe('Monthly report page', () => {
     expect(within(summary).getByText('+2.5 points vs the previous month')).toBeInTheDocument();
     expect(within(summary).getByText('75%')).toBeInTheDocument();
     expect(screen.getByText('(overdue)')).toBeInTheDocument();
+    expect(screen.getByText('shop.example.com')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Grade D' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Print / Save as PDF' }));
     expect(print).toHaveBeenCalledTimes(1);

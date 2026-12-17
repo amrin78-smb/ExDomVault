@@ -328,12 +328,16 @@ function ReportBody({ report: r }: { report: MonthlyReport }) {
                       </Link>
                       <div className="font-mono text-xs text-fg-subtle">{x.ruleId}</div>
                     </td>
-                    <td className={`${td} text-xs`}>
-                      <SubjectLink
-                        subject={x}
-                        hostname={x.hostname}
-                        className="font-mono text-sky-800 hover:underline print:text-fg"
-                      />
+                    <td className={`${td} font-mono text-xs`}>
+                      {x.perimeter ? (
+                        <SubjectLink
+                          subject={x}
+                          hostname={x.hostname}
+                          className="text-sky-800 hover:underline print:text-fg"
+                        />
+                      ) : (
+                        x.hostname
+                      )}
                     </td>
                     <td className={tdNum}>{x.riskScore}</td>
                     <td className="whitespace-nowrap py-1.5">

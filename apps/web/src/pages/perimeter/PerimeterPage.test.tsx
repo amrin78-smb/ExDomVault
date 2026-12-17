@@ -189,6 +189,15 @@ const detail = (over: Partial<PerimeterTargetDetail> = {}): PerimeterTargetDetai
 });
 
 describe('Perimeter target page', () => {
+  it('pauses scan buttons for a disabled target', async () => {
+    stubApi('analyst', {
+      [PATHS.target(T1)]: ok(detail({ target: target({ enabled: false }) })),
+    });
+    renderAt(`/perimeter/targets/${T1}`);
+    expect(await screen.findByText(/This target is disabled/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Full sweep' })).toBeDisabled();
+  });
+
   it('lets an analyst mark a port expected, but not a viewer', async () => {
     stubApi('analyst', { [PATHS.target(T1)]: ok(detail()) });
     renderAt(`/perimeter/targets/${T1}`);

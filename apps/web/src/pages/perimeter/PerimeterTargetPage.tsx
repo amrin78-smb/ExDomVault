@@ -46,6 +46,7 @@ function TargetDetail({
 }) {
   const { target } = detail;
   const canScan = usePermission('scans:request');
+  const paused = target.coverage === null || !target.enabled;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -73,14 +74,10 @@ function TargetDetail({
         actions={
           canScan && (
             <>
-              <Button onClick={() => scan('quick')} disabled={busy || target.coverage === null}>
+              <Button onClick={() => scan('quick')} disabled={busy || paused}>
                 Quick scan
               </Button>
-              <Button
-                variant="primary"
-                onClick={() => scan('full')}
-                disabled={busy || target.coverage === null}
-              >
+              <Button variant="primary" onClick={() => scan('full')} disabled={busy || paused}>
                 Full sweep
               </Button>
             </>
@@ -100,6 +97,11 @@ function TargetDetail({
             </span>
           )}
         </p>
+        {!target.enabled && (
+          <p className="text-sm text-fg-muted">
+            This target is disabled, so scans are paused until it is enabled again.
+          </p>
+        )}
         {notice && (
           <p
             role="status"
