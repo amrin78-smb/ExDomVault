@@ -680,3 +680,27 @@ def test_all_addresses_excluded_returns_without_results_or_failure(nmap_runs):
     policy = FakePolicy({"network": {"www.example.com": ["198.51.100.7"]}})
     out = check(policy, settings(perimeter_excluded=(ipaddress.ip_network("198.51.100.0/24"),)))
     assert out == [] and runs == []
+
+
+def test_scope_revoked_between_stages_fails_closed_without_stage_two(nmap_runs):
+    runs, outputs = nmap_runs
+    outputs.append(nmap_xml(host("198.51.100.7", port(22, "open") + extraports("closed", 65534))))
+    initial = FakePolicy()
+    revoked = FakePolicy(refuse={"198.51.100.7"})
+    current = {"policy": initial}
+
+    def run_and_revoke(argv, *, timeout, should_stop=lambda: False, **_kw):
+        runs.append((argv, timeout))
+        current["policy"] = revoked  # heartbeat shrink while stage 1 runs
+        return outputs.pop(0)
+
+    port_checks.run_nmap = run_and_revoke  # restored by the nmap_runs monkeypatch
+    out = []
+    with pytest.raises(ScopeError):
+        port_checks.check_tcp_ports_address(
+            initial, TARGET_ID, "198.51.100.7", make_ctx(), out.append, sweep_settings(),
+            current_policy=lambda: current["policy"],
+        )  # fmt: skip
+    assert len(runs) == 1 and "-sV" not in runs[0][0]  # no stage 2
+    assert out == []  # stage-1 results discarded
+    assert ("assert_destination", "198.51.100.7", "network") in revoked.calls

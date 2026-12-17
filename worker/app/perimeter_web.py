@@ -172,6 +172,8 @@ def check_perimeter_web(
     open_ports: list[PortResult],
     ctx: CheckContext,
     sink: Callable[[dict[str, Any]], None],
+    *,
+    current_policy: Callable[[], Any] | None = None,
 ) -> None:
     """Probes the web ports among ``open_ports`` of ``ip`` (see the module docstring). Raises
     ScopeError when the address is refused, CheckStopped or TargetTimeout."""
@@ -185,7 +187,8 @@ def check_perimeter_web(
         timeout = ctx.bounded(ctx.connect_seconds + ctx.read_seconds)
         tls: net.TlsResult | None = None
         try:
-            tls = _tls_probe(policy, address, port, timeout)
+            # The job's current policy (heartbeat shrinks) before every connection.
+            tls = _tls_probe(current_policy() if current_policy else policy, address, port, timeout)
         except OSError as exc:
             # The port stopped answering: one error observation, no further request.
             url = f"https://{_authority(address, port)}/"
@@ -204,7 +207,10 @@ def check_perimeter_web(
         scheme = "https" if tls is not None else "http"
         url = f"{scheme}://{_authority(address, port)}/"
         try:
-            status, headers, body = _get(policy, address, port, scheme, ctx.bounded(timeout))
+            status, headers, body = _get(
+                current_policy() if current_policy else policy, address, port, scheme,
+                ctx.bounded(timeout),
+            )  # fmt: skip
         except net._HttpError as exc:
             sink(_http_observation(target_id, address, url, status=None, headers={}, body=b"",
                                    error=exc.detail))  # fmt: skip

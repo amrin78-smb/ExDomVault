@@ -1230,3 +1230,33 @@ def test_domain_job_skips_port_checks_on_perimeter_addresses(setup, tmp_path, mo
     assert targets[WWW_ID] == {"targetId": WWW_ID, "status": "succeeded"}  # DNS evidence only
     observations = [o for r in api.endpoint_calls("results") for o in r["observations"]]
     assert not any(o["kind"] == "port" for o in observations)
+
+
+def test_perimeter_shrink_during_stage_one_stops_stage_two(setup, tmp_path, monkeypatch):
+    from app import queue as queue_module
+
+    holders = []
+
+    class Holder(queue_module.PolicyHolder):
+        def __init__(self, policy):
+            super().__init__(policy)
+            holders.append(self)
+
+    monkeypatch.setattr(queue_module, "PolicyHolder", Holder)
+    runs = []
+
+    def fake(argv, *, timeout, should_stop=lambda: False, **_kw):
+        runs.append(argv)
+        holders[0].shrink_approved_networks([])  # approval revoked mid-sweep (heartbeat)
+        return nmap_xml(host(PERIM_ADDR, port(443, "open")
+                             + '<extraports state="filtered" count="65534"/>'))  # fmt: skip
+
+    monkeypatch.setattr(port_checks, "run_nmap", fake)
+    worker, api, _, _ = perimeter_worker(setup, tmp_path, make_perimeter_job())
+    worker.run_once()
+    assert len(runs) == 1 and "-sV" not in runs[0]
+    targets = {t["targetId"]: t for r in api.endpoint_calls("results") for t in r["targets"]}
+    assert targets[APEX_ID] == {
+        "targetId": APEX_ID, "status": "failed", "errorCode": "network_not_approved",
+    }  # fmt: skip
+    assert [o for r in api.endpoint_calls("results") for o in r["observations"]] == []

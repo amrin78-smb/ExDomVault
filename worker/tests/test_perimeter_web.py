@@ -165,3 +165,22 @@ def test_ports_come_from_the_address_and_are_capped(fake):
     out = run(ports)
     assert len(out) == perimeter_web.MAX_WEB_PORTS
     assert {ipaddress.ip_address(c[0]) for c in fake["connects"]} == {ipaddress.ip_address(IP)}
+
+
+def test_current_policy_is_read_before_every_connection(fake):
+    initial, revoked = FakePolicy(), FakePolicy(refuse={IP})
+    current = {"policy": initial}
+    original = net.connect_tcp
+
+    def connect_then_revoke(policy, address, port, *, timeout, tier):
+        sock = original(policy, address, port, timeout=timeout, tier=tier)
+        current["policy"] = revoked  # heartbeat shrink after the TLS probe
+        return sock
+
+    net.connect_tcp = connect_then_revoke  # restored by the fixture's monkeypatch
+    with pytest.raises(ScopeError):
+        perimeter_web.check_perimeter_web(
+            initial, TARGET_ID, IP, [open_port(80)], make_ctx(), lambda _o: None,
+            current_policy=lambda: current["policy"],
+        )  # fmt: skip
+    assert len(fake["connects"]) == 1  # the GET was refused before connecting

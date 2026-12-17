@@ -654,6 +654,8 @@ def check_tcp_ports_address(
     ctx: CheckContext,
     sink: Callable[[dict[str, Any]], None],
     settings: PortScanSettings,
+    *,
+    current_policy: Callable[[], Any] | None = None,
 ) -> list[PortResult]:
     """``tcp_ports`` (+ ``service_identification``) for one perimeter address, in two stages:
 
@@ -664,21 +666,26 @@ def check_tcp_ports_address(
 
     Sweeps emit one ``port`` observation per open port plus one ``port_sweep`` summary; list
     scans emit every listed port's state. The address is re-validated with
-    ``policy.assert_destination`` immediately before each stage. Returns the open ports (with
-    stage-2 service data) for the ``perimeter_web`` check. Raises ScopeError, CheckFailed,
-    CheckStopped or TargetTimeout (stage 1)."""
+    ``assert_destination`` of the job's **current** policy (``current_policy()``, which reflects
+    heartbeat shrinks; ``policy`` when not given) immediately before each stage. Returns the open
+    ports (with stage-2 service data) for the ``perimeter_web`` check. Raises ScopeError,
+    CheckFailed, CheckStopped or TargetTimeout (stage 1)."""
     if not settings.nmap_available:
         raise CheckFailed("nmap_unavailable", "Nmap is not installed on this worker.")
     sweep = validate_port_range(settings.sweep) if settings.sweep is not None else None
     ports = [] if sweep is not None else validate_ports(settings.ports)
     if sweep is None and not ports:
         return []
-    address = policy.assert_destination(ip, tier="network")
+
+    def now() -> Any:
+        return current_policy() if current_policy is not None else policy
+
+    address = now().assert_destination(ip, tier="network")
     text = str(address)
 
     # Stage 1: which ports answer (no service identification).
     host_timeout = _host_timeout(ctx, settings)
-    address = policy.assert_destination(address, tier="network")  # just before start
+    address = now().assert_destination(address, tier="network")  # just before start
     argv = build_nmap_argv(
         settings.nmap_path, [address], sweep if sweep is not None else ports,
         service_identification=False, rate_per_second=settings.rate_per_second,
@@ -711,7 +718,11 @@ def check_tcp_ports_address(
     if open_ports and settings.service_identification:
         try:
             host_timeout = _host_timeout(ctx, settings)
-            address = policy.assert_destination(address, tier="network")  # just before start
+            # The approval may have been revoked during stage 1 (a sweep can run for 40 min): a
+            # refusal here (ScopeError, not caught below) fails closed: no -sV run, and the stage-1
+            # results for this address are deliberately discarded (nothing has been emitted yet),
+            # so the target reports the scope error code.
+            address = now().assert_destination(address, tier="network")  # just before start
             argv = build_nmap_argv(
                 settings.nmap_path, [address], [r.port for r in open_ports],
                 service_identification=True, rate_per_second=settings.rate_per_second,

@@ -808,12 +808,24 @@ class Worker:
                 # Network tier only, one address: two-stage port scan, then web probes of the
                 # open web ports. No name is resolved and no SNI is sent.
                 open_ports: list[PortResult] = []
+
+                def current_policy() -> AnyPolicy | None:
+                    # Re-read before every stage/connection: a heartbeat may have shrunk scope
+                    # since the check started (guarded() reads the holder only once).
+                    return holder.current if holder is not None else None
+
                 if "tcp_ports" in checks:
                     guarded(
                         port_names,
                         lambda policy: open_ports.extend(
                             check_tcp_ports_address(
-                                policy, target.id, hostname, ctx, sink, run.ports
+                                policy,
+                                target.id,
+                                hostname,
+                                ctx,
+                                sink,
+                                run.ports,
+                                current_policy=current_policy,
                             )
                         ),
                     )
@@ -821,7 +833,13 @@ class Worker:
                     guarded(
                         ("perimeter_web",),
                         lambda policy: check_perimeter_web(
-                            policy, target.id, hostname, open_ports, ctx, sink
+                            policy,
+                            target.id,
+                            hostname,
+                            open_ports,
+                            ctx,
+                            sink,
+                            current_policy=current_policy,
                         ),
                     )
                 return target_outcome(target.id, observations, codes)
