@@ -12,6 +12,7 @@ import {
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluateJob } from '../services/evaluation.ts';
+import { restrictToLoadedAddresses } from '../services/perimeter-baseline.ts';
 import {
   generateWorkerKey,
   harness,
@@ -502,5 +503,79 @@ describe('perimeter evaluation', () => {
     expect((await evaluateJob(t.db, s2, clock)).status).toBe('deferred');
     expect((await evaluateJob(t.db, s1, clock)).status).toBe('evaluated');
     expect((await evaluateJob(t.db, s2, clock)).status).toBe('evaluated');
+  });
+});
+
+describe('observation caps (I4)', () => {
+  const obs = (ip: string, port: number) =>
+    ({
+      ipAddress: ip,
+      port,
+      protocol: 'tcp',
+      state: 'open',
+      service: null,
+      resultStatus: 'success',
+      observedAt: '2026-12-17T00:00:00.000Z',
+      scanJobId: 'j',
+      evidence: {},
+    }) as const;
+  const sweep = (ip: string) =>
+    ({
+      ipAddress: ip,
+      portFrom: 1,
+      portTo: 65535,
+      open: 0,
+      closed: 1,
+      filtered: 65534,
+      synProxySuspected: false,
+      resultStatus: 'success',
+      observedAt: '2026-12-17T00:00:00.000Z',
+      scanJobId: 'j',
+      evidence: {},
+    }) as const;
+  const set = (ports: ReturnType<typeof obs>[], sweeps: ReturnType<typeof sweep>[] = []) => ({
+    dns: [],
+    registration: [],
+    tls: [],
+    http: [],
+    ports: [...ports],
+    portSweeps: [...sweeps],
+    discovery: [],
+    lookalike: [],
+  });
+
+  it('nothing capped: everything is kept', () => {
+    const current = set([obs('8.8.8.1', 22)]);
+    expect(restrictToLoadedAddresses(current, set([]), ['8.8.8.1'], 3)).toBeNull();
+  });
+
+  it('a capped (IP-ordered) list drops its last address and every address after it', () => {
+    // cap 3: .2 may have more rows than the 2 loaded; .9 was not loaded at all; .1 and .5 (no port
+    // rows, only a sweep) sort before the cut and are complete.
+    const current = set(
+      [obs('8.8.8.1', 22), obs('8.8.8.2', 22), obs('8.8.8.2', 80)],
+      [sweep('8.8.8.1'), sweep('8.8.8.2'), sweep('8.8.8.9'), sweep('8.8.8.10')],
+    );
+    const r = restrictToLoadedAddresses(
+      current,
+      set([]),
+      ['8.8.8.1', '8.8.8.2', '8.8.8.5', '8.8.8.9', '8.8.8.10'],
+      3,
+    )!;
+    expect(r.addresses).toEqual(['8.8.8.1']);
+    expect(r.dropped).toEqual(['8.8.8.2', '8.8.8.5', '8.8.8.9', '8.8.8.10']);
+    expect(r.current.ports.map((p) => p.ipAddress)).toEqual(['8.8.8.1']);
+    expect(r.current.portSweeps.map((p) => p.ipAddress)).toEqual(['8.8.8.1']);
+  });
+
+  it('a capped previous list limits the evaluated addresses too (inet order, not text order)', () => {
+    const previous = set([obs('8.8.8.9', 22), obs('8.8.8.9', 80)]);
+    const r = restrictToLoadedAddresses(
+      set([], [sweep('8.8.8.5'), sweep('8.8.8.9'), sweep('8.8.8.10')]),
+      previous,
+      ['8.8.8.5', '8.8.8.9', '8.8.8.10'],
+      2,
+    )!;
+    expect(r.addresses).toEqual(['8.8.8.5']);
   });
 });

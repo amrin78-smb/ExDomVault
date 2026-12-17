@@ -1,5 +1,6 @@
 import { schema, type Database } from '@exdomainvault/database';
-import { canonicalIp } from '@exdomainvault/shared/net';
+import type { ObservationSet } from '@exdomainvault/rules';
+import { canonicalIp, parseIp } from '@exdomainvault/shared/net';
 import { and, asc, desc, eq, gt, gte, inArray, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
 /**
@@ -187,4 +188,61 @@ export async function latestPerimeterPorts(
       .orderBy(asc(p.ipAddress), asc(p.port), desc(p.observedAt), desc(p.id))
       .limit(opts.cap)
   ).map((r) => r.o);
+}
+
+// --- Observation caps (I4) -------------------------------------------------------------------------
+
+/**
+ * Per-kind observation cap for perimeter evaluations: covers a /24 (256 addresses, `maxTargets`)
+ * with a quick scan's 36 ports and more (a /24 quick job is 9,216 port observations).
+ */
+export const PERIMETER_MAX_OBSERVATIONS = 20_000;
+
+/** inet sort key (IPv4 before IPv6, then by value), the order the port lists are loaded in. */
+function ipKey(ip: string): [number, bigint] | null {
+  const parsed = parseIp(ip);
+  return parsed ? [parsed.version, parsed.value] : null;
+}
+
+function before(a: [number, bigint], b: [number, bigint]): boolean {
+  return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+}
+
+/**
+ * Never evaluate a partially loaded address. Port observations (current and previous) are loaded in
+ * IP order up to `cap`: when a list hit the cap, its last address may be incomplete and the
+ * addresses after it were not loaded at all. Those addresses are dropped from the evaluation (from
+ * `addresses`, so PERIM-002 is neither raised nor resolved for them, and from every current
+ * observation kind, so nothing is raised, swept-absent or resolved). Returns null when no list was
+ * capped.
+ */
+export function restrictToLoadedAddresses(
+  current: ObservationSet,
+  previous: ObservationSet,
+  addresses: readonly string[],
+  cap: number,
+): { current: ObservationSet; addresses: string[]; dropped: string[] } | null {
+  let cut: [number, bigint] | null = null;
+  for (const list of [current.ports, previous.ports]) {
+    const last = list.length >= cap ? list[list.length - 1] : undefined;
+    const key = last ? ipKey(last.ipAddress) : null;
+    if (key && (cut === null || before(key, cut))) cut = key;
+  }
+  if (cut === null) return null;
+  const limit = cut;
+  const keep = (ip: string) => {
+    const key = ipKey(ip);
+    return key !== null && before(key, limit);
+  };
+  return {
+    addresses: addresses.filter(keep),
+    dropped: addresses.filter((ip) => !keep(ip)),
+    current: {
+      ...current,
+      ports: current.ports.filter((o) => keep(o.ipAddress)),
+      portSweeps: current.portSweeps.filter((o) => keep(o.ipAddress)),
+      http: current.http.filter((o) => keep(o.ipAddress)),
+      tls: current.tls.filter((o) => keep(o.ipAddress)),
+    },
+  };
 }

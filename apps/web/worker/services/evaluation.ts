@@ -24,6 +24,8 @@ import { lookalikeContext, loadLookalikeObservations } from './lookalikes.ts';
 import { activeExpectedPorts } from './perimeter.ts';
 import {
   latestPerimeterPorts,
+  PERIMETER_MAX_OBSERVATIONS,
+  restrictToLoadedAddresses,
   SWEEP_HISTORY_DAYS,
   trustedSweeps,
   type PortRow,
@@ -314,9 +316,26 @@ async function evaluatePerimeterInTx(
     .from(scanJobTargets)
     .where(and(eq(scanJobTargets.scanJobId, job.id), eq(scanJobTargets.status, 'succeeded')))
     .orderBy(asc(scanJobTargets.targetIp));
-  const addresses = scanned.map((r) => ipText(r.ip)).filter((ip) => ip !== '');
+  let addresses = scanned.map((r) => ipText(r.ip)).filter((ip) => ip !== '');
 
-  const current = await currentObservations(tx, job.id);
+  let current = await currentObservations(tx, job.id, PERIMETER_MAX_OBSERVATIONS);
+  const previous = await previousPerimeterObservations(tx, job, targetId, seenAt);
+  // Never evaluate a partially loaded address (I4): drop addresses cut off by a capped list.
+  const restricted = restrictToLoadedAddresses(
+    current,
+    previous,
+    addresses,
+    PERIMETER_MAX_OBSERVATIONS,
+  );
+  if (restricted) {
+    logger?.warn('perimeter_observations_truncated', {
+      jobId,
+      targetId,
+      cap: PERIMETER_MAX_OBSERVATIONS,
+      skippedAddresses: restricted.dropped.length,
+    });
+    ({ current, addresses } = restricted);
+  }
   const sightings = extractSoftware(current);
   const softwareIntel = await loadSoftwareIntel(
     tx,
@@ -345,7 +364,7 @@ async function evaluatePerimeterInTx(
       ...(softwareIntel ? { softwareIntel } : {}),
     },
     current,
-    previous: await previousPerimeterObservations(tx, job, targetId, seenAt),
+    previous,
   };
 
   const result = evaluate(input, rules);
@@ -681,8 +700,11 @@ function toSet(rows: {
 }
 
 /** Every observation of this job (any result status: rules need failures to avoid resolving). */
-async function currentObservations(tx: Database, jobId: string): Promise<ObservationSet> {
-  const cap = MAX_OBSERVATIONS_PER_KIND;
+async function currentObservations(
+  tx: Database,
+  jobId: string,
+  cap = MAX_OBSERVATIONS_PER_KIND,
+): Promise<ObservationSet> {
   const [dns, registration, tls, http, ports, discovery, sweeps] = await Promise.all([
     tx
       .select()
@@ -861,7 +883,7 @@ async function previousPerimeterObservations(
   targetId: string,
   completedAt: Date,
 ): Promise<ObservationSet> {
-  const cap = MAX_OBSERVATIONS_PER_KIND;
+  const cap = PERIMETER_MAX_OBSERVATIONS;
   const earlier = and(
     eq(scanJobs.perimeterTargetId, targetId),
     eq(scanJobs.status, 'succeeded'),
