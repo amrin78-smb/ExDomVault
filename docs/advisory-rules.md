@@ -636,7 +636,7 @@ References:
 | Observation kinds required | —                     |
 | Profile checks (any of)    | `tcp_ports`           |
 
-**Evidence required.** Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep.
+**Evidence required.** Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep; an open port whose service identification failed (`partial`) still counts as open.
 
 **Detection.** A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port, no SYN proxy was suspected, and either at least one port answered open or closed or the address had no earlier open port (an unused address behind a drop-all firewall); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.
 
@@ -946,9 +946,9 @@ References:
 
 **Evidence required.** Successful `port_sweep` summaries (full sweep) or `port` observations (quick scan) of the current job, and the open ports of the previous scan of the same address.
 
-**Detection.** A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before. An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.
+**Detection.** A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before; or (quick scan) at least 90% of 10 or more listed ports answered open and none was positively identified as a service (a tarpit); or (quick scan) the latest full sweep of the address suspected a SYN proxy. An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.
 
-**Resolution.** A later successful scan of the address that looks normal (a previously open port still open, or a port answering closed, and no SYN proxy suspected). A user with `findings:triage` can also resolve it manually after review.
+**Resolution.** A later successful scan of the address that looks normal (a previously open port still open, or a port answering closed, and no SYN proxy suspected). A quick scan never resolves it while the latest full sweep of the address suspected a SYN proxy. A user with `findings:triage` can also resolve it manually after review.
 
 **Sample advisory** (for `203.0.113.10`): _Allowlist the scan host on the firewall_
 

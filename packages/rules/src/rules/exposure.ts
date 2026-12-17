@@ -84,35 +84,59 @@ function inRange(sweep: PortSweepObservation, port: number): boolean {
   return port >= sweep.portFrom && port <= sweep.portTo;
 }
 
+/** Why an address's scan is not trusted (PERIM-002 `evidence.reason`). */
+export type UnreliableReason =
+  | 'syn_proxy_suspected'
+  | 'previously_open_ports_silent'
+  | 'all_listed_ports_filtered'
+  | 'listed_ports_all_open'
+  | 'previous_sweep_syn_proxy_suspected';
+
+/** A quick scan with at least this many listed ports can look "all open" (tarpit / SYN proxy). */
+export const QUICK_ALL_OPEN_MIN_PORTS = 10;
+/** Share of the listed ports open (none positively identified) that marks a quick scan unreliable. */
+export const QUICK_ALL_OPEN_RATIO = 0.9;
+
 /**
  * Addresses whose current scan may have been blocked or distorted by a firewall (IPS, DoS
- * protection, SYN proxy). Their results are not trusted: they neither raise nor resolve port
- * findings, and PERIM-002 reports them.
+ * protection, SYN proxy), with the reason. Their results are not trusted: they neither raise nor
+ * resolve port findings, and PERIM-002 reports them.
  *
  * - With a successful sweep: SYN proxy suspected; or the address had open ports in the swept range
  *   before, none of them is open now and no port answered closed (RST). An address that never had
  *   an open port and shows nothing now is simply unused (a /25 with nothing behind most addresses).
- * - Without a sweep (quick scan): successful observations exist for the address, all filtered, and
- *   a port observed now was open in the previous scan.
+ * - Without a sweep (quick scan), any of:
+ *   - the latest previous full sweep of the address suspected a SYN proxy (the loader passes such a
+ *     sweep in `previous.portSweeps` only when it is the latest one);
+ *   - at least {@link QUICK_ALL_OPEN_RATIO} of the listed ports (≥ {@link QUICK_ALL_OPEN_MIN_PORTS})
+ *     answered open and none was positively identified (a tarpit answering every port);
+ *   - every listed port is filtered and a port observed now was open in the previous scan.
  */
-export function unreliableAddresses(input: EvaluationInput): Set<string> {
+export function unreliableReasons(input: EvaluationInput): Map<string, UnreliableReason> {
   const prevOpen = openByIp(input.previous.ports);
   const curOpen = openByIp(input.current.ports);
-  const out = new Set<string>();
+  const out = new Map<string, UnreliableReason>();
   const swept = new Set<string>();
 
   for (const s of successful(input.current.portSweeps)) {
     const ip = normalizeIp(s.ipAddress);
     swept.add(ip);
     if (s.synProxySuspected) {
-      out.add(ip);
+      out.set(ip, 'syn_proxy_suspected');
       continue;
     }
     const before = [...(prevOpen.get(ip) ?? [])].filter((p) => inRange(s, p));
     const now = curOpen.get(ip) ?? new Set<number>();
-    if (before.length > 0 && !before.some((p) => now.has(p)) && s.closed === 0) out.add(ip);
+    if (before.length > 0 && !before.some((p) => now.has(p)) && s.closed === 0) {
+      out.set(ip, 'previously_open_ports_silent');
+    }
   }
 
+  const prevSynProxy = new Set(
+    successful(input.previous.portSweeps)
+      .filter((s) => s.synProxySuspected)
+      .map((s) => normalizeIp(s.ipAddress)),
+  );
   const observed = new Map<string, PortObservation[]>();
   for (const p of successful(input.current.ports)) {
     const ip = normalizeIp(p.ipAddress);
@@ -122,11 +146,29 @@ export function unreliableAddresses(input: EvaluationInput): Set<string> {
     list.push(p);
   }
   for (const [ip, list] of observed) {
+    if (prevSynProxy.has(ip)) {
+      out.set(ip, 'previous_sweep_syn_proxy_suspected');
+      continue;
+    }
+    const open = list.filter((p) => p.state === 'open');
+    if (
+      list.length >= QUICK_ALL_OPEN_MIN_PORTS &&
+      open.length >= QUICK_ALL_OPEN_RATIO * list.length &&
+      !open.some(positivelyIdentified)
+    ) {
+      out.set(ip, 'listed_ports_all_open');
+      continue;
+    }
     if (list.some((p) => p.state !== 'filtered')) continue;
     const before = prevOpen.get(ip);
-    if (before && list.some((p) => before.has(p.port))) out.add(ip);
+    if (before && list.some((p) => before.has(p.port))) out.set(ip, 'all_listed_ports_filtered');
   }
   return out;
+}
+
+/** The addresses of {@link unreliableReasons}. */
+export function unreliableAddresses(input: EvaluationInput): Set<string> {
+  return new Set(unreliableReasons(input).keys());
 }
 
 /**
@@ -223,7 +265,7 @@ export const exp001: Rule = {
   defaultSeverity: 'low',
   defaultConfidence: 'high',
   evidenceRequirements:
-    'Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep.',
+    'Successful `port` observations of the current job, and successful `port` observations of the same address from an earlier successful job (`previous`) as the baseline. Perimeter targets: also the `port_sweep` summaries of the current and the previous full sweep; an open port whose service identification failed (`partial`) still counts as open.',
   detection:
     'A port is open now on an address that has a baseline (a successful earlier port observation of that address), and the same address+port was absent, closed or filtered in the baseline. The first scan of an address establishes the baseline and raises nothing. Low; informational when the port is also an administrative service (EXP-002 carries the severity). Perimeter targets: an address also has a baseline when an earlier successful sweep covered the port, no SYN proxy was suspected, and either at least one port answered open or closed or the address had no earlier open port (an unused address behind a drop-all firewall); a port open now that was not open then is new. Ports marked expected on the target are never raised, and addresses whose scan looks blocked or distorted (see PERIM-002) are neither raised nor resolved.',
   resolution:

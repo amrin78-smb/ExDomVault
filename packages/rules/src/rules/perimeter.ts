@@ -1,6 +1,12 @@
 import { matchManagementSignals, type ManagementEvidence } from '../perimeter-fingerprints.ts';
 import type { CheckedComponent, PortSweepObservation, Rule, RuleOutcome } from '../types.ts';
-import { portComponent, subjectHostname, sweptAbsent, unreliableAddresses } from './exposure.ts';
+import {
+  portComponent,
+  subjectHostname,
+  sweptAbsent,
+  unreliableAddresses,
+  unreliableReasons,
+} from './exposure.ts';
 
 /**
  * Perimeter-only rules (PERIM-001, PERIM-002). They run only for perimeter jobs
@@ -185,12 +191,13 @@ export const perim002: Rule = {
   evidenceRequirements:
     'Successful `port_sweep` summaries (full sweep) or `port` observations (quick scan) of the current job, and the open ports of the previous scan of the same address.',
   detection:
-    'A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before. An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.',
+    'A successful scan of an address looks blocked or distorted: the full sweep suspected a SYN proxy (almost every port answered open); or the address had open ports before, none of them is open now and no port answered closed; or (quick scan) every listed port is filtered although one of them was open before; or (quick scan) at least 90% of 10 or more listed ports answered open and none was positively identified as a service (a tarpit); or (quick scan) the latest full sweep of the address suspected a SYN proxy. An address that never had an open port and shows nothing now is not flagged. While raised, the address raises and resolves no port findings.',
   resolution:
-    'A later successful scan of the address that looks normal (a previously open port still open, or a port answering closed, and no SYN proxy suspected).',
+    'A later successful scan of the address that looks normal (a previously open port still open, or a port answering closed, and no SYN proxy suspected). A quick scan never resolves it while the latest full sweep of the address suspected a SYN proxy.',
   evaluate(input) {
     const { context } = input;
-    const unreliable = unreliableAddresses(input);
+    const reasons = unreliableReasons(input);
+    const unreliable = new Set(reasons.keys());
     const sweeps = new Map<string, PortSweepObservation>();
     for (const s of input.current.portSweeps) {
       if (s.resultStatus === 'success') sweeps.set(normalizeIp(s.ipAddress), s);
@@ -205,17 +212,17 @@ export const perim002: Rule = {
     const out: RuleOutcome = { findings: [], checked: [] };
     for (const ip of [...unreliable].sort()) {
       const sweep = sweeps.get(ip);
-      const reason = sweep?.synProxySuspected
-        ? 'syn_proxy_suspected'
-        : sweep
-          ? 'previously_open_ports_silent'
-          : 'all_listed_ports_filtered';
+      const reason = reasons.get(ip) ?? 'previously_open_ports_silent';
       const observed = {
         syn_proxy_suspected: `almost every port answered as open (${sweep?.open ?? 0} open ports in stage 1), which is what a SYN proxy or tarpit does`,
         previously_open_ports_silent:
           'none of the ports that were open in the previous scan answered, and no port answered closed',
         all_listed_ports_filtered:
           'every scanned port was filtered (no response), although one of them was open in the previous scan',
+        listed_ports_all_open:
+          'almost every scanned port answered as open and none was identified as a known service, which is what a SYN proxy or tarpit does',
+        previous_sweep_syn_proxy_suspected:
+          'the latest full port sweep of this address suspected a SYN proxy or tarpit (almost every port answered as open), so the open ports of this quick scan cannot be told apart from it',
       }[reason];
       out.findings.push({
         hostname: subjectHostname(context, ip),

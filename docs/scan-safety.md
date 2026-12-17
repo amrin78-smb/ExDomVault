@@ -231,7 +231,10 @@ without any domain. Worker code: `worker/app/perimeter.py` (`PerimeterPolicy`),
 - **SYN-proxy / tarpit guard.** More than 512 open ports in stage 1 (`SYN_PROXY_THRESHOLD`): stage 2 is
   skipped, no `port` observations are sent, only the `port_sweep` summary with
   `synProxySuspected: true`. Stage-1 output of a sweep may be up to 16 MB (a firewall answering all
-  65,535 ports produces ~9 MB of XML); other runs keep the 2 MB cap.
+  65,535 ports produces ~9 MB of XML); other runs keep the 2 MB cap. Quick scans have the rules-side
+  analogue: an address whose latest full sweep suspected a SYN proxy, or whose quick scan found at
+  least 90% of 10 or more listed ports open with none positively identified, is unreliable
+  (PERIM-002; nothing on it is raised or resolved, and PERIM-002 is not resolved by that scan).
 - **Incomplete scans.** A sweep cut short by `--host-timeout` (Nmap's `timedout="true"`) produces a
   `port_sweep` summary with `resultStatus: "partial"`; non-open port states of such a run are
   `partial` too, so absence is never proven. A failed stage 2 keeps the stage-1 open ports as

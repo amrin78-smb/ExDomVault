@@ -879,7 +879,7 @@ interface PastSweep {
 async function trustedSweeps(
   tx: Database,
   earlier: SQL | undefined,
-): Promise<Map<string, PastSweep>> {
+): Promise<{ trusted: Map<string, PastSweep>; synProxyLatest: SweepRow[] }> {
   const cap = MAX_OBSERVATIONS_PER_KIND;
   const sw = portSweepObservations;
   const rows = await tx
@@ -903,7 +903,12 @@ async function trustedSweeps(
     }
     list.push({ row: r.o, ip, jobId: r.o.scanJobId, completedAt: r.completedAt });
   }
-  if (byIp.size === 0) return new Map();
+  if (byIp.size === 0) return { trusted: new Map(), synProxyLatest: [] };
+  // The latest sweep of an address suspected a SYN proxy: a quick scan after it is not trusted
+  // either (the rules see it in `previous.portSweeps`; it is never a baseline).
+  const synProxyLatest = [...byIp.values()]
+    .map((list) => list[0]!.row)
+    .filter((row) => row.synProxySuspected);
 
   // Open ports each sweep job found per address (sweeps upload only their open ports). A `partial`
   // open port counts: stage 1 proved it open, only service identification failed.
@@ -951,7 +956,7 @@ async function trustedSweeps(
     }
     if (trusted) out.set(ip, trusted);
   }
-  return out;
+  return { trusted: out, synProxyLatest };
 }
 
 /**
@@ -960,7 +965,9 @@ async function trustedSweeps(
  * closed "previously open" forever. Per address:
  *
  *  - port sweeps: the latest trusted earlier sweep (`trustedSweeps`; a blocked sweep is no
- *    baseline, so it neither erases the open ports nor makes every port look new later);
+ *    baseline, so it neither erases the open ports nor makes every port look new later), plus the
+ *    latest sweep when it suspected a SYN proxy (never a baseline; a quick scan after it is
+ *    untrusted);
  *  - ports: the latest observation per ip+port among jobs completed at or after that sweep's job
  *    (the sweep's own open ports, and quick scans after it); without a trusted sweep, the latest per
  *    ip+port. A job whose observations of an address are ALL filtered (a quick scan the firewall
@@ -980,7 +987,7 @@ async function previousPerimeterObservations(
     earlierThan(job, completedAt),
   );
 
-  const trusted = await trustedSweeps(tx, earlier);
+  const { trusted, synProxyLatest } = await trustedSweeps(tx, earlier);
 
   const p = portObservations;
   const sinceTrusted =
@@ -1043,7 +1050,7 @@ async function previousPerimeterObservations(
     http,
     ports,
     discovery: [],
-    sweeps: [...trusted.values()].map((s) => s.row),
+    sweeps: [...[...trusted.values()].map((s) => s.row), ...synProxyLatest],
   });
 }
 

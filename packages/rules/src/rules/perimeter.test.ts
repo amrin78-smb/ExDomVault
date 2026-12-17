@@ -375,6 +375,73 @@ describe('scan reliability', () => {
     });
   });
 
+  describe('quick scan SYN-proxy / tarpit guard (I1)', () => {
+    const LIST = [21, 22, 23, 445, 1433, 3306, 3389, 5432, 5900, 5985, 6379, 9200, 11211, 27017];
+    const wrapped = (p: number) =>
+      port(
+        { ipAddress: IP4, port: p, state: 'open', service: 'tcpwrapped' },
+        { evidence: { method: 'nmap-sT', serviceMethod: 'probed' } },
+      );
+
+    it('every listed port open and none identified → unreliable, PERIM-002, no EXP-002', () => {
+      const i = pinput({ ports: LIST.map(wrapped) });
+      expect([...unreliableAddresses(i)]).toEqual([IP4]);
+      expect(exp002.evaluate(i).findings).toEqual([]);
+      expect(exp001.evaluate(i)).toEqual({ findings: [], checked: [] });
+      const out = perim002.evaluate(i);
+      expect(out.findings.map((f) => f.evidence['reason'])).toEqual(['listed_ports_all_open']);
+      expect(out.checked).toEqual([]);
+    });
+
+    it('≥90% open with none identified is still unreliable', () => {
+      const ports = LIST.map((p, n) => (n === 0 ? portState(IP4, p, 'closed') : wrapped(p)));
+      expect(unreliableAddresses(pinput({ ports })).has(IP4)).toBe(true);
+    });
+
+    it('one positively identified service makes the scan believable', () => {
+      const ports = LIST.map((p) =>
+        p === 22
+          ? port(
+              { ipAddress: IP4, port: 22, state: 'open', service: 'ssh' },
+              { evidence: { serviceMethod: 'probed', product: 'OpenSSH' } },
+            )
+          : wrapped(p),
+      );
+      expect(unreliableAddresses(pinput({ ports })).size).toBe(0);
+    });
+
+    it('a few open ports out of the list are normal', () => {
+      const ports = LIST.map((p) =>
+        p === 22 || p === 3389 ? wrapped(p) : portState(IP4, p, 'filtered'),
+      );
+      expect(unreliableAddresses(pinput({ ports })).size).toBe(0);
+    });
+
+    it('latest previous sweep suspected a SYN proxy → the quick scan is unreliable too', () => {
+      const ports = [openPort(IP4, 443), portState(IP4, 80, 'closed')];
+      const i = pinput(
+        { ports },
+        { portSweeps: prevSweep({ open: 65535, closed: 0, synProxySuspected: true }) },
+      );
+      expect([...unreliableAddresses(i)]).toEqual([IP4]);
+      const out = perim002.evaluate(i);
+      expect(out.findings.map((f) => f.evidence['reason'])).toEqual([
+        'previous_sweep_syn_proxy_suspected',
+      ]);
+      // An unreliable quick scan never resolves PERIM-002.
+      expect(out.checked).toEqual([]);
+      expect(exp001.evaluate(i).checked).toEqual([]);
+    });
+
+    it('a suspected SYN proxy in the previous sweeps is never a baseline for EXP-001', () => {
+      const i = pinput(
+        { ports: [openPort(IP4, 8443)], portSweeps: [sweep({ open: 1, closed: 4 })] },
+        { portSweeps: prevSweep({ open: 65535, synProxySuspected: true }) },
+      );
+      expect(exp001.evaluate(i).findings).toEqual([]);
+    });
+  });
+
   describe('stage 2 (service identification) failed: open ports uploaded partial', () => {
     const partialOpen = (p: number) =>
       port(

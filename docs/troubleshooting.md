@@ -95,7 +95,8 @@ and that nothing else uses it. NVD catches up over the following cron runs.
 
 **Meaning:** the scan result for that address cannot be trusted, so nothing was resolved and no
 absence was recorded. Causes: (a) a SYN proxy or tarpit answers every port as open (more than 512 open
-ports; per-port results are discarded); (b) an address that had open ports before now shows none open
+ports in a full sweep, per-port results are discarded; or 90% or more of a quick scan's ports open with
+none identified; or a quick scan after a full sweep that suspected a SYN proxy); (b) an address that had open ports before now shows none open
 and none closed, which looks like an IPS dropping the scan; (c) a sweep stopped by the Nmap host
 timeout is stored `partial`.
 

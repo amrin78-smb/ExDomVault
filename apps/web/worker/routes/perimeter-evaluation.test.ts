@@ -404,6 +404,40 @@ describe('perimeter evaluation', () => {
     expect(f.get(`EXP-001 ${IP}:3389`)!.lastSeenAt).toEqual(rdpSeen);
   });
 
+  it('a quick scan after a SYN-proxy sweep is not trusted: PERIM-002 stays, nothing raised (I1)', async () => {
+    const targetId = await makeTarget();
+    const s1 = await runJob(targetId, 'full', (tid) => [
+      sweepObs(tid(IP), { open: 65535, closed: 0, synProxySuspected: true }),
+    ]);
+    expect(await evaluateJob(t.db, s1, clock)).toMatchObject({ created: 1 });
+
+    advance();
+    const q = await runJob(targetId, 'quick', (tid) =>
+      QUICK_PORTS.map((port) =>
+        port === 3389 ? portObs(tid(IP), RDP) : portObs(tid(IP), { port }, 'closed'),
+      ),
+    );
+    expect(await evaluateJob(t.db, q, clock)).toMatchObject({ created: 0, resolved: 0 });
+    const f = await byKey();
+    expect([...f.keys()]).toEqual([`PERIM-002 scan-reliability:${IP}`]);
+    expect(f.get(`PERIM-002 scan-reliability:${IP}`)).toMatchObject({
+      status: 'open',
+      lastSeenAt: clock,
+    });
+    expect(f.get(`PERIM-002 scan-reliability:${IP}`)!.evidence).toMatchObject({
+      reason: 'previous_sweep_syn_proxy_suspected',
+    });
+  });
+
+  it('a quick scan answering every listed port open is not trusted (I1)', async () => {
+    const targetId = await makeTarget();
+    const q = await runJob(targetId, 'quick', (tid) =>
+      QUICK_PORTS.map((port) => portObs(tid(IP), { port, service: 'tcpwrapped' })),
+    );
+    expect(await evaluateJob(t.db, q, clock)).toMatchObject({ created: 1 });
+    expect([...(await byKey()).keys()]).toEqual([`PERIM-002 scan-reliability:${IP}`]);
+  });
+
   it('defers a job while an earlier job of the same target is unevaluated', async () => {
     const targetId = await makeTarget();
     const s1 = await fullSweep(targetId, [RDP]);
