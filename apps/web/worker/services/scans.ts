@@ -15,7 +15,7 @@ import {
   type ScopeSnapshot,
 } from '@exdomainvault/shared';
 import { isWithinDomain } from '@exdomainvault/shared/hostname';
-import { canonicalCidr } from '@exdomainvault/shared/net';
+import { canonicalCidr, cidrContains, parseCidr } from '@exdomainvault/shared/net';
 import { and, asc, count, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { firstRow } from '../lib/db.ts';
 import { ApiError } from '../lib/errors.ts';
@@ -214,13 +214,30 @@ export function buildSnapshot(
   };
 }
 
-/** Canonical CIDRs of every enabled perimeter target (a domain job's `perimeterExcluded`). */
-export async function enabledPerimeterCidrs(db: Database): Promise<string[]> {
+/** Whether an approved network contains the whole target range (same rule as `coveringNetwork`). */
+function networkCoversTarget(network: string, target: string): boolean {
+  const n = parseCidr(network);
+  const t = parseCidr(target);
+  if (!n || !t || n.version !== t.version || n.prefix > t.prefix) return false;
+  return cidrContains(network, target.split('/')[0] as string);
+}
+
+/**
+ * Canonical CIDRs of every enabled perimeter target that an active approved network covers right
+ * now (a domain job's `perimeterExcluded`). Uncovered targets are refused for perimeter jobs, so
+ * domain jobs keep checking those addresses: nobody would scan them otherwise.
+ */
+export async function enabledPerimeterCidrs(db: Database, now: Date): Promise<string[]> {
   const rows = await db
     .select({ cidr: perimeterTargets.cidr })
     .from(perimeterTargets)
     .where(eq(perimeterTargets.enabled, true));
-  return [...new Set(rows.map((r) => canonicalCidr(r.cidr) ?? r.cidr))].sort();
+  if (rows.length === 0) return [];
+  const networks = await activeNetworkCidrs(db, now);
+  const covered = rows
+    .map((r) => canonicalCidr(r.cidr) ?? r.cidr)
+    .filter((cidr) => networks.some((n) => networkCoversTarget(n, cidr)));
+  return [...new Set(covered)].sort();
 }
 
 export interface ScanPolicy {
@@ -313,7 +330,7 @@ export async function createScan(
       }
       // Networks are organisation-wide: an active job may probe any currently approved network.
       const networks = profile.config.active ? await activeNetworkCidrs(db2, now) : [];
-      const excluded = profile.config.active ? await enabledPerimeterCidrs(db2) : [];
+      const excluded = profile.config.active ? await enabledPerimeterCidrs(db2, now) : [];
       const snapshot = buildSnapshot(
         domain,
         profile,

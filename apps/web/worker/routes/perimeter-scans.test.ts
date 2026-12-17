@@ -370,6 +370,14 @@ describe('claim and ingestion', () => {
       ['an IP outside the range', portObs(tid(ip), '8.8.8.200')],
       ['a hostname URL', httpObs(tid(ip), ip, 'https://example.com/')],
       ['another IP in the URL', httpObs(tid(ip), ip, 'https://8.8.8.11:443/')],
+      [
+        'a final URL on another host',
+        { ...httpObs(tid(ip), ip, 'https://8.8.8.10:8443/'), finalUrl: 'https://example.com/' },
+      ],
+      [
+        'a final URL on another IP',
+        { ...httpObs(tid(ip), ip, 'https://8.8.8.10:8443/'), finalUrl: 'https://8.8.8.11:8443/' },
+      ],
       ['a non-canonical IP URL', httpObs(tid(ip), ip, 'https://008.8.8.10/')],
       ['a TLS hostname', { ...tlsObs(tid(ip), ip), hostname: 'example.com' }],
       ['a sweep of another IP', sweepObs(tid(ip), '8.8.8.11')],
@@ -537,5 +545,38 @@ describe('domain exclusion', () => {
     expect(sub.status).toBe(200);
     const ports = await t.db.select().from(schema.portObservations);
     expect(ports.map((p) => p.ipAddress)).toEqual(['8.8.8.8']);
+    const warned = vi
+      .mocked(console.warn)
+      .mock.calls.map((c) => String(c[0]))
+      .filter((l) => l.includes('perimeter_excluded_observations_dropped'));
+    expect(warned).toHaveLength(1);
+  });
+
+  it('an enabled but uncovered target is not excluded from domain port checks', async () => {
+    // Only half of the target range is approved: perimeter jobs refuse it, so domains keep it.
+    await approve('8.8.8.0/25');
+    const [g] = await t.db.insert(schema.perimeterGroups).values({ name: 'Edge' }).returning();
+    await t.db.insert(schema.perimeterTargets).values({
+      groupId: g!.id,
+      cidr: '8.8.8.0/24',
+      label: 'Partly covered',
+      criticality: 'high',
+      createdAt: clock,
+      updatedAt: clock,
+    });
+    const domainId = await verifiedDomain();
+    const res = await call('analyst', 'POST', `/domains/${domainId}/scans`, {
+      profile: 'standard',
+    });
+    expect(res.status).toBe(202);
+    const w = await registerWorker();
+    const job = (await claim(w))!;
+    expect((job.snapshot as DomainScopeSnapshot).perimeterExcluded).toEqual([]);
+
+    const tid = job.targets[0]!.id;
+    const sub = await submit(w, job, 'd-2', [portObs(tid, '8.8.8.10')]);
+    expect(sub.status).toBe(200);
+    const ports = await t.db.select().from(schema.portObservations);
+    expect(ports.map((p) => p.ipAddress)).toEqual(['8.8.8.10']);
   });
 });

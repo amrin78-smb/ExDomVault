@@ -71,6 +71,13 @@ export function internalWorkerRoutes(deps: { now?: () => Date; connect?: Connect
         complete: body.complete,
         observations: res.observations,
       });
+      if ((res.observations.perimeterExcluded ?? 0) > 0) {
+        // Domain-job port evidence on perimeter targets (the perimeter jobs own those addresses).
+        c.get('logger').warn('perimeter_excluded_observations_dropped', {
+          jobId: body.jobId,
+          dropped: res.observations.perimeterExcluded,
+        });
+      }
       if (res.accepted && body.complete && res.status === 'succeeded') {
         evaluateAfterResponse(c, connector, body.jobId, now(), c.get('logger'));
       }

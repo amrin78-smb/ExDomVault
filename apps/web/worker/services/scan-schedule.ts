@@ -290,7 +290,7 @@ async function scheduleOne(
     const targets = await resolveTargets(db2, domain, profile, null, now, approver);
     if (targets.length === 0) throw new SkipDomain('no_targets');
     const networks = await activeNetworkCidrs(db2, now);
-    const excluded = await enabledPerimeterCidrs(db2);
+    const excluded = await enabledPerimeterCidrs(db2, now);
     const snapshot = buildSnapshot(
       domain,
       profile,

@@ -24,7 +24,7 @@ import { ApiError } from '../lib/errors.ts';
 import { ingestNetworkObservations, validateNetworkObservation } from './discovered-networks.ts';
 import { ingestLookalikes, validateLookalikeObservation } from './lookalikes.ts';
 import { activeNetworkCidrs, intersectNetworks } from './networks.ts';
-import type { ScanJobRow } from './scans.ts';
+import { enabledPerimeterCidrs, type ScanJobRow } from './scans.ts';
 
 const {
   assetIps,
@@ -33,7 +33,6 @@ const {
   dnsObservations,
   domains,
   httpObservations,
-  perimeterTargets,
   portObservations,
   portSweepObservations,
   registrationObservations,
@@ -324,8 +323,12 @@ function validatePerimeter(
       if (!perimeterPortAllowed(config, url.port)) {
         throw invalid(i, 'url', "The port is not in this job's scan profile.");
       }
-      if (o.finalUrl !== null && !LOOSE_URL_RE.test(o.finalUrl)) {
-        throw invalid(i, 'finalUrl', 'The final URL is not an http(s) URL.');
+      // Defence in depth: perimeter probes never follow a redirect to another host.
+      if (o.finalUrl !== null) {
+        const final = parsePerimeterUrl(o.finalUrl);
+        if (!final || final.ip !== targetIp || !perimeterPortAllowed(config, final.port)) {
+          throw invalid(i, 'finalUrl', "The final URL is not this observation's target.");
+        }
       }
       return;
     }
@@ -341,21 +344,19 @@ function validatePerimeter(
 /**
  * Domain jobs skip port checks on perimeter targets (the perimeter jobs own that evidence): port
  * observations for an address inside the snapshot's `perimeterExcluded` or inside a currently
- * enabled perimeter target are dropped (not stored, not an error), so a target created after the
+ * enabled and covered perimeter target are dropped (not stored, not an error), so a target created after the
  * job never gets duplicate domain port evidence.
  */
 async function perimeterExcludedIndexes(
   tx: Database,
   snapshot: DomainScopeSnapshot,
   observations: readonly Observation[],
+  now: Date,
 ): Promise<Set<number>> {
   const dropped = new Set<number>();
   if (!observations.some((o) => o.kind === 'port')) return dropped;
-  const current = await tx
-    .select({ cidr: perimeterTargets.cidr })
-    .from(perimeterTargets)
-    .where(eq(perimeterTargets.enabled, true));
-  const excluded = [...snapshot.perimeterExcluded, ...current.map((r) => r.cidr)];
+  // Only targets an active approved network covers now: uncovered ones are never perimeter-scanned.
+  const excluded = [...snapshot.perimeterExcluded, ...(await enabledPerimeterCidrs(tx, now))];
   observations.forEach((o, i) => {
     if (o.kind === 'port' && excluded.some((c) => cidrContains(c, o.ipAddress))) dropped.add(i);
   });
@@ -393,7 +394,7 @@ export async function ingestObservations(
     validatePerimeter(perimeter, networks, targetsById, observations, now);
   } else {
     const domainSnapshot = snapshot as DomainScopeSnapshot;
-    dropped = await perimeterExcludedIndexes(tx, domainSnapshot, observations);
+    dropped = await perimeterExcludedIndexes(tx, domainSnapshot, observations, now);
     validate(job, domainSnapshot, networks, targetsById, observations, now, dropped);
   }
 
