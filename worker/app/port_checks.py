@@ -77,11 +77,18 @@ from app.checks import (
 )
 from app.dns_checks import DnsResolver
 from app.logging_config import get_logger, log_event
-from app.policy import IPAddress, ScopePolicy
+from app.policy import IPAddress, IPNetwork, ScopePolicy
 
 MAX_PORTS = 1024
 MAX_ADDRESSES = 4
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
+#: Stage 1 of a full sweep lists every open port (~130 bytes each without ``-sV``): a firewall that
+#: answers all 65,535 ports as open produces ~9 MB of XML, which must still be parsed so the
+#: SYN-proxy guard can see it.
+MAX_SWEEP_OUTPUT_BYTES = 16 * 1024 * 1024
+#: More open ports than this in one sweep is treated as a SYN proxy / tarpit answering every port:
+#: no service identification, no port observations, only the summary (``synProxySuspected``).
+SYN_PROXY_THRESHOLD = 512
 MAX_STDERR_BYTES = 64 * 1024
 SUBPROCESS_GRACE_SECONDS = 30
 MIN_HOST_TIMEOUT_SECONDS = 5
@@ -120,21 +127,41 @@ def validate_ports(ports: Iterable[Any]) -> list[int]:
     return sorted(out)
 
 
+def validate_port_range(value: Any) -> tuple[int, int]:
+    """A ``(from, to)`` tuple with ``1 <= from <= to <= 65535``; raises CheckFailed
+    (``invalid_profile``) on anything else."""
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise CheckFailed("invalid_profile", "portSweep is not a (from, to) pair.")
+    for bound in value:
+        if isinstance(bound, bool) or not isinstance(bound, int):
+            raise CheckFailed("invalid_profile", "portSweep bounds must be integers.")
+    start, end = value
+    if not 1 <= start <= end <= 65535:
+        raise CheckFailed("invalid_profile", "portSweep is not a valid port range.")
+    return (start, end)
+
+
 def build_nmap_argv(
     nmap_path: str,
     addresses: list[IPAddress],
-    ports: list[int],
+    ports: list[int] | tuple[int, int],
     *,
     service_identification: bool,
     rate_per_second: float,
     concurrency: int,
     host_timeout_seconds: int,
 ) -> list[str]:
-    """The fixed Nmap template. ``addresses`` must be validated and of one IP version."""
+    """The fixed Nmap template. ``addresses`` must be validated and of one IP version. ``ports`` is
+    a list (rendered ``22,80,443``) or a ``(from, to)`` tuple (rendered ``from-to``, perimeter
+    full sweep); both are validated here."""
     if not addresses or len({a.version for a in addresses}) != 1:
         raise ValueError("addresses must be non-empty and of one IP version")
     ips = [str(ipaddress.ip_address(a)) for a in addresses]  # canonical text, never starts '-'
-    port_list = ",".join(str(p) for p in validate_ports(ports))
+    if isinstance(ports, tuple):
+        start, end = validate_port_range(ports)
+        port_list = f"{start}-{end}"
+    else:
+        port_list = ",".join(str(p) for p in validate_ports(ports))
     argv = [
         nmap_path,
         "-sT",
@@ -420,6 +447,11 @@ class PortScanSettings:
     target_seconds: float
     nmap_path: str
     nmap_available: bool
+    #: Perimeter full sweep: an inclusive ``(from, to)`` range in place of ``ports``.
+    sweep: tuple[int, int] | None = None
+    #: Domain jobs: perimeter-target networks whose addresses get no port check here (the
+    #: perimeter scan owns their port findings).
+    perimeter_excluded: tuple[IPNetwork, ...] = ()
 
 
 def check_tcp_ports(
@@ -442,7 +474,18 @@ def check_tcp_ports(
     resolved = policy.resolve(
         hostname, resolver, tier="network", lifetime=ctx.bounded(ctx.read_seconds)
     )
-    candidates = list(resolved.addresses)[:MAX_ADDRESSES]
+    candidates = [
+        a for a in resolved.addresses if not any(a in n for n in settings.perimeter_excluded)
+    ]
+    excluded = [str(a) for a in resolved.addresses if a not in candidates]
+    if excluded:
+        log_event(
+            _log, logging.INFO, "perimeter_excluded",
+            targetId=target_id, addresses=excluded[:MAX_ADDRESSES],
+        )  # fmt: skip
+    if not candidates:
+        return  # every address belongs to a perimeter target: nothing to scan, no failure
+    candidates = candidates[:MAX_ADDRESSES]
     # Every address is validated before any scan starts; one refusal aborts the whole check.
     validated = [policy.assert_destination(a, tier="network") for a in candidates]
     emitted = 0
@@ -482,3 +525,230 @@ def check_tcp_ports(
             emitted += 1
     if emitted == 0:
         raise CheckFailed("nmap_no_results", "Nmap reported no results for the target.")
+
+
+# -- perimeter: one address, two stages ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StageOne:
+    """Stage-1 (no ``-sV``) result for one address."""
+
+    #: Port results to report: open ports of a sweep, every listed port of a list scan.
+    results: list[PortResult]
+    open: int
+    closed: int
+    filtered: int
+    #: Nmap gave up on the host (``--host-timeout``): the scan is incomplete.
+    timed_out: bool
+
+
+def _parse_root(data: bytes) -> ET.Element:
+    _screen_xml(data)
+    try:
+        root = ET.fromstring(data)  # noqa: S314 - DTD/entity-free (screened above)
+    except ET.ParseError as exc:
+        raise CheckFailed("nmap_output_invalid", "Nmap output is not valid XML.") from exc
+    if root.tag != "nmaprun":
+        raise CheckFailed("nmap_output_invalid", "Nmap output is not an nmaprun document.")
+    return root
+
+
+def _find_host(root: ET.Element, ip: str) -> ET.Element | None:
+    for host in root.iter("host"):
+        for address in host.findall("address"):
+            if address.get("addrtype") not in ("ipv4", "ipv6"):
+                continue
+            if _canonical(address.get("addr")) == ip:
+                return host
+    return None
+
+
+def parse_sweep(data: bytes, ip: str, port_range: tuple[int, int]) -> StageOne:
+    """Stage 1 of a full sweep: the open ports (as results) and per-state counts for ``ip`` over
+    ``port_range``. ``<extraports>`` groups are counted from their ``count`` attribute, never
+    expanded. Raises CheckFailed (``nmap_no_results`` when the host is missing,
+    ``nmap_output_invalid`` when the counts exceed the range)."""
+    start, end = port_range
+    host = _find_host(_parse_root(data), ip)
+    if host is None:
+        raise CheckFailed("nmap_no_results", "Nmap reported no results for the address.")
+    states: dict[int, PortResult] = {}
+    counts = {"open": 0, "closed": 0, "filtered": 0}
+    ports_el = host.find("ports")
+    if ports_el is not None:
+        for port_el in ports_el.findall("port"):
+            portid = port_el.get("portid", "")
+            if port_el.get("protocol") != "tcp" or not portid.isdigit():
+                continue
+            number = int(portid)
+            state_el = port_el.find("state")
+            state = _STATE_MAP.get(state_el.get("state", "") if state_el is not None else "")
+            if not start <= number <= end or state is None or number in states:
+                continue
+            states[number] = PortResult(
+                ip, number, state, _text(state_el.get("reason") if state_el is not None else None)
+            )
+            counts[state] += 1
+        for extra in ports_el.findall("extraports"):
+            state = _STATE_MAP.get(extra.get("state", ""))
+            count = extra.get("count", "")
+            if state is not None and count.isdigit():
+                counts[state] += int(count)
+    if sum(counts.values()) > end - start + 1:
+        raise CheckFailed("nmap_output_invalid", "Nmap reported more ports than were scanned.")
+    return StageOne(
+        results=[r for _, r in sorted(states.items()) if r.state == "open"],
+        open=counts["open"],
+        closed=counts["closed"],
+        filtered=counts["filtered"],
+        timed_out=host.get("timedout") == "true",
+    )
+
+
+def parse_list_scan(data: bytes, ip: str, ports: list[int]) -> StageOne:
+    """Stage 1 of a port-list scan: every listed port's state (as :func:`parse_nmap_xml`)."""
+    host = _find_host(_parse_root(data), ip)
+    timed_out = host is not None and host.get("timedout") == "true"
+    results = parse_nmap_xml(data, {ip}, set(ports), service_identification=False)
+    if not results and not timed_out:
+        raise CheckFailed("nmap_no_results", "Nmap reported no results for the address.")
+    count = {s: sum(1 for r in results if r.state == s) for s in ("open", "closed", "filtered")}
+    return StageOne(results, count["open"], count["closed"], count["filtered"], timed_out)
+
+
+def build_port_sweep_observation(
+    target_id: str, ip: str, port_range: tuple[int, int], stage: StageOne, *, syn_proxy: bool
+) -> dict[str, Any]:
+    return {
+        "kind": "port_sweep",
+        "targetId": target_id,
+        "observedAt": utc_now_iso(),
+        "checkerVersion": CHECKER_VERSION,
+        # A host timeout means some ports were never probed: never a complete sweep.
+        "resultStatus": "partial" if stage.timed_out else "success",
+        "evidence": {"method": "nmap-sT", "hostTimedOut": stage.timed_out},
+        "ipAddress": ip,
+        "protocol": "tcp",
+        "portFrom": port_range[0],
+        "portTo": port_range[1],
+        "open": stage.open,
+        "closed": stage.closed,
+        "filtered": stage.filtered,
+        "synProxySuspected": syn_proxy,
+    }
+
+
+def _host_timeout(ctx: CheckContext, settings: PortScanSettings) -> int:
+    ctx.before_network_call()
+    remaining = ctx.remaining()
+    if remaining < MIN_HOST_TIMEOUT_SECONDS:
+        raise TargetTimeout
+    return int(max(MIN_HOST_TIMEOUT_SECONDS, min(settings.target_seconds, remaining)))
+
+
+def check_tcp_ports_address(
+    policy: Any,
+    target_id: str,
+    ip: str,
+    ctx: CheckContext,
+    sink: Callable[[dict[str, Any]], None],
+    settings: PortScanSettings,
+) -> list[PortResult]:
+    """``tcp_ports`` (+ ``service_identification``) for one perimeter address, in two stages:
+
+    1. connect scan of the sweep range (or the port list) **without** ``-sV``;
+    2. ``-sV --version-light`` on the ports stage 1 found open only (skipped when there are none,
+       the profile lacks ``service_identification``, or more than :data:`SYN_PROXY_THRESHOLD` are
+       open, which is reported as ``synProxySuspected`` with no port observations).
+
+    Sweeps emit one ``port`` observation per open port plus one ``port_sweep`` summary; list
+    scans emit every listed port's state. The address is re-validated with
+    ``policy.assert_destination`` immediately before each stage. Returns the open ports (with
+    stage-2 service data) for the ``perimeter_web`` check. Raises ScopeError, CheckFailed,
+    CheckStopped or TargetTimeout (stage 1)."""
+    if not settings.nmap_available:
+        raise CheckFailed("nmap_unavailable", "Nmap is not installed on this worker.")
+    sweep = validate_port_range(settings.sweep) if settings.sweep is not None else None
+    ports = [] if sweep is not None else validate_ports(settings.ports)
+    if sweep is None and not ports:
+        return []
+    address = policy.assert_destination(ip, tier="network")
+    text = str(address)
+
+    # Stage 1: which ports answer (no service identification).
+    host_timeout = _host_timeout(ctx, settings)
+    address = policy.assert_destination(address, tier="network")  # just before start
+    argv = build_nmap_argv(
+        settings.nmap_path, [address], sweep if sweep is not None else ports,
+        service_identification=False, rate_per_second=settings.rate_per_second,
+        concurrency=settings.concurrency, host_timeout_seconds=host_timeout,
+    )  # fmt: skip
+    log_event(
+        _log, logging.INFO, "nmap_started", targetId=target_id, addresses=[text], stage=1,
+        ports=f"{sweep[0]}-{sweep[1]}" if sweep is not None else len(ports),
+    )  # fmt: skip
+    stdout = run_nmap(
+        argv, timeout=host_timeout + SUBPROCESS_GRACE_SECONDS, should_stop=ctx.should_stop,
+        max_output=MAX_SWEEP_OUTPUT_BYTES if sweep is not None else MAX_OUTPUT_BYTES,
+    )  # fmt: skip
+    stage = parse_sweep(stdout, text, sweep) if sweep is not None else (
+        parse_list_scan(stdout, text, ports)
+    )  # fmt: skip
+    open_ports = [r for r in stage.results if r.state == "open"]
+
+    if sweep is not None and len(open_ports) > SYN_PROXY_THRESHOLD:
+        log_event(
+            _log, logging.WARNING, "syn_proxy_suspected",
+            targetId=target_id, address=text, open=len(open_ports),
+        )  # fmt: skip
+        sink(build_port_sweep_observation(target_id, text, sweep, stage, syn_proxy=True))
+        return []
+
+    # Stage 2: service identification on the open ports only.
+    identified: dict[int, PortResult] = {}
+    stage_two_failed = False
+    if open_ports and settings.service_identification:
+        try:
+            host_timeout = _host_timeout(ctx, settings)
+            address = policy.assert_destination(address, tier="network")  # just before start
+            argv = build_nmap_argv(
+                settings.nmap_path, [address], [r.port for r in open_ports],
+                service_identification=True, rate_per_second=settings.rate_per_second,
+                concurrency=settings.concurrency, host_timeout_seconds=host_timeout,
+            )  # fmt: skip
+            log_event(
+                _log, logging.INFO, "nmap_started",
+                targetId=target_id, addresses=[text], stage=2, ports=len(open_ports),
+            )  # fmt: skip
+            stdout = run_nmap(
+                argv, timeout=host_timeout + SUBPROCESS_GRACE_SECONDS, should_stop=ctx.should_stop
+            )
+            for result in parse_nmap_xml(
+                stdout, {text}, {r.port for r in open_ports}, service_identification=True
+            ):
+                if result.state == "open":
+                    identified[result.port] = result
+        except (CheckFailed, TargetTimeout) as exc:
+            # Stage-1 evidence stands; the ports are reported ``partial`` (service unknown).
+            stage_two_failed = True
+            log_event(
+                _log, logging.WARNING, "nmap_stage2_failed",
+                targetId=target_id, error=getattr(exc, "code", type(exc).__name__),
+            )  # fmt: skip
+
+    final: list[PortResult] = []
+    for result in stage.results:
+        merged = identified.get(result.port, result) if result.state == "open" else result
+        observation = build_port_observation(target_id, merged)
+        if result.state == "open" and stage_two_failed:
+            observation["resultStatus"] = "partial"
+            observation["evidence"]["serviceIdentification"] = "failed"
+        elif result.state != "open" and stage.timed_out:
+            observation["resultStatus"] = "partial"  # an incomplete scan never proves absence
+        sink(observation)
+        if result.state == "open":
+            final.append(merged)
+    if sweep is not None:
+        sink(build_port_sweep_observation(target_id, text, sweep, stage, syn_proxy=False))
+    return final

@@ -41,6 +41,16 @@ Network ownership (Milestone 15, ``app.network_checks``): the ``network`` check 
 at the apex target with its own ``targetSeconds`` budget, using ``job.network`` (organisation names
 and the domain's current addresses) from the claim response.
 
+Perimeter jobs (``snapshot.kind == "perimeter"``, ``app.perimeter``): targets are IP addresses
+(each claimed target's ``ip`` equals its ``hostname`` and is listed in ``snapshot.addresses``), only
+network-tier checks may be listed (anything else is refused ``scope_rejected``), and every
+connection goes through a :class:`PerimeterPolicy` (the address must be one of the job's addresses
+inside a still-approved network). Per address: ``tcp_ports`` in two stages
+(``port_checks.check_tcp_ports_address``: sweep/list without ``-sV``, then ``-sV`` on open ports;
+a ``port_sweep`` summary for full sweeps), then ``perimeter_web`` on the open web ports (no SNI,
+no redirects). Nothing is resolved. Domain jobs skip port checks on addresses inside
+``snapshot.perimeterExcluded`` (perimeter targets own those addresses' port findings).
+
 Target status: ``succeeded`` when at least one observation is ``success``/``partial`` (with the
 first refusal/failure code, if any, as ``errorCode``); otherwise ``failed`` with the first
 refusal/failure code (or ``checks_failed``); ``skipped`` when nothing applied.
@@ -67,8 +77,15 @@ from app.http_checks import check_http
 from app.logging_config import get_logger, log_event
 from app.lookalike_checks import parse_candidates, run_lookalikes
 from app.network_checks import NetworkContext, RdapIpClient, parse_network_context, run_network
-from app.policy import ScopePolicy
-from app.port_checks import PortScanSettings, check_tcp_ports
+from app.perimeter import PerimeterPolicy, parse_snapshot_addresses
+from app.perimeter_web import check_perimeter_web
+from app.policy import IPNetwork, ScopePolicy, parse_address, parse_network, tier_of
+from app.port_checks import (
+    PortResult,
+    PortScanSettings,
+    check_tcp_ports,
+    check_tcp_ports_address,
+)
 from app.rdap_checks import RdapClient, check_rdap
 from app.result_upload import ResultUploader
 from app.scope import (
@@ -85,7 +102,8 @@ AUTH_BACKOFF_SECONDS = 300
 _GOOD_STATUSES = frozenset({"success", "partial"})
 _MAX_TCP_PORTS = 1024
 
-PolicyFactory = Callable[..., ScopePolicy]
+PolicyFactory = Callable[..., Any]
+AnyPolicy = ScopePolicy | PerimeterPolicy
 
 
 class InvalidJob(Exception):
@@ -123,6 +141,12 @@ class JobSpec:
     snapshot: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     #: ``job.network`` (Milestone 15): organisation names and the domain's current addresses.
     network: NetworkContext = field(default_factory=NetworkContext, compare=False, repr=False)
+    #: Perimeter job: targets are IP addresses (``hostname`` = the canonical address text).
+    perimeter: bool = False
+    #: ``profile.config.portSweep`` as ``(from, to)``; perimeter jobs only.
+    port_sweep: tuple[int, int] | None = None
+    #: Domain jobs: ``snapshot.perimeterExcluded``; port checks skip addresses inside these.
+    perimeter_excluded: tuple[IPNetwork, ...] = ()
 
     @property
     def active_checks(self) -> tuple[str, ...]:
@@ -143,6 +167,56 @@ def _num(value: Any, lo: float, hi: float, name: str) -> float:
     return value
 
 
+def _port_sweep(value: Any) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"from", "to"}:
+        raise ValueError("portSweep")
+    start, end = value["from"], value["to"]
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (start, end)):
+        raise ValueError("portSweep")
+    if not 1 <= start <= end <= 65535:
+        raise ValueError("portSweep")
+    return (start, end)
+
+
+def _perimeter_targets(
+    raw_targets: list[Any], snapshot: dict[str, Any]
+) -> tuple[tuple[JobTarget, ...], tuple[str, ...]]:
+    """Claimed targets of a perimeter job: each ``ip`` must be canonical address text equal to the
+    target's ``hostname`` and listed in ``snapshot.addresses``."""
+    try:
+        listed = tuple(str(a) for a in parse_snapshot_addresses(_get(snapshot, "addresses")))
+    except ValueError as exc:
+        raise ValueError("snapshot.addresses") from exc
+    targets: list[JobTarget] = []
+    for t in raw_targets:
+        hostname, ip = _get(t, "hostname"), _get(t, "ip")
+        if not isinstance(ip, str) or ip != hostname:
+            raise ValueError("target ip")
+        try:
+            canonical = str(parse_address(ip))
+        except ScopeError as exc:
+            raise ValueError("target ip") from exc
+        if canonical != ip or ip not in listed:
+            raise ValueError("target ip")
+        targets.append(JobTarget(id=str(_get(t, "id")), hostname=ip))
+    return tuple(targets), listed
+
+
+def _perimeter_excluded(value: Any) -> tuple[IPNetwork, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError("perimeterExcluded")
+    return tuple(parse_network(v) for v in value)  # ValueError on a malformed entry
+
+
+def _raw_ports_nonempty(config: dict[str, Any]) -> bool:
+    ports = config.get("tcpPorts", [])
+    return not isinstance(ports, list) or len(ports) > 0
+
+
 def parse_job(raw: dict[str, Any]) -> JobSpec:
     """Structurally validates a claimed job. Raises InvalidJob (with id/attempt when known)."""
     job_id = raw.get("id") if isinstance(raw.get("id"), str) else None
@@ -159,12 +233,29 @@ def parse_job(raw: dict[str, Any]) -> JobSpec:
         raw_targets = _get(raw, "targets")
         if not isinstance(raw_targets, list):
             raise ValueError("targets")
-        targets = tuple(
-            JobTarget(id=str(_get(t, "id")), hostname=str(_get(t, "hostname"))) for t in raw_targets
-        )
-        snapshot_targets = _get(raw, "snapshot", "targets")
-        if not isinstance(snapshot_targets, list):
-            raise ValueError("snapshot.targets")
+        snapshot = _get(raw, "snapshot")
+        kind = snapshot.get("kind")
+        perimeter = kind == "perimeter"
+        if kind is not None and not perimeter:
+            raise ValueError("snapshot.kind")
+        if perimeter:
+            targets, snapshot_hostnames = _perimeter_targets(raw_targets, snapshot)
+            domain = ""
+            excluded: tuple[IPNetwork, ...] = ()
+        else:
+            targets = tuple(
+                JobTarget(id=str(_get(t, "id")), hostname=str(_get(t, "hostname")))
+                for t in raw_targets
+            )
+            snapshot_targets = _get(raw, "snapshot", "targets")
+            if not isinstance(snapshot_targets, list):
+                raise ValueError("snapshot.targets")
+            snapshot_hostnames = tuple(str(_get(t, "hostname")) for t in snapshot_targets)
+            domain = str(_get(raw, "snapshot", "domain", "fqdn"))
+            excluded = _perimeter_excluded(snapshot.get("perimeterExcluded"))
+        port_sweep = _port_sweep(config.get("portSweep"))
+        if port_sweep is not None and (not perimeter or _raw_ports_nonempty(config)):
+            raise ValueError("portSweep")
         active = _get(config, "active")
         if not isinstance(active, bool):
             raise ValueError("active")
@@ -180,7 +271,7 @@ def parse_job(raw: dict[str, Any]) -> JobSpec:
             profile=str(_get(raw, "profile")),
             heartbeat_seconds=int(_num(raw.get("heartbeatSeconds", 60), 1, 3600, "hb")),
             lease_seconds=int(_num(raw.get("leaseSeconds", 300), 1, 86_400, "lease")),
-            domain=str(_get(raw, "snapshot", "domain", "fqdn")),
+            domain=domain,
             active=active,
             checks=tuple(checks),
             connect_seconds=_num(_get(timeouts, "connectMs"), 100, 30_000, "connectMs") / 1000,
@@ -190,10 +281,13 @@ def parse_job(raw: dict[str, Any]) -> JobSpec:
             rate_per_second=_num(_get(config, "ratePerSecond"), 0.1, 50, "ratePerSecond"),
             max_targets=int(_num(_get(config, "maxTargets"), 1, 1000, "maxTargets")),
             targets=targets,
-            snapshot_hostnames=tuple(str(_get(t, "hostname")) for t in snapshot_targets),
+            snapshot_hostnames=snapshot_hostnames,
             tcp_ports=tcp_ports,
-            snapshot=_get(raw, "snapshot"),
+            snapshot=snapshot,
             network=parse_network_context(raw.get("network")),
+            perimeter=perimeter,
+            port_sweep=port_sweep,
+            perimeter_excluded=excluded,
         )
     except (KeyError, ValueError, TypeError) as exc:
         raise InvalidJob("The claimed job is malformed.", job_id, attempt) from exc
@@ -211,12 +305,12 @@ class PolicyHolder:
     """The running job's current ScopePolicy. A heartbeat may shrink its approved networks (never
     widen them); checks read :attr:`current` immediately before they start."""
 
-    def __init__(self, policy: ScopePolicy) -> None:
+    def __init__(self, policy: AnyPolicy) -> None:
         self._policy = policy
         self._lock = threading.Lock()
 
     @property
-    def current(self) -> ScopePolicy:
+    def current(self) -> AnyPolicy:
         with self._lock:
             return self._policy
 
@@ -260,6 +354,7 @@ class Worker:
         sleep: Callable[[float], None] = time.sleep,
         logger: logging.Logger | None = None,
         policy_factory: PolicyFactory = ScopePolicy.from_job,
+        perimeter_policy_factory: PolicyFactory = PerimeterPolicy.from_job,
         self_protection: SelfProtection | None = None,
         discovery_provider: DiscoveryProvider | list[DiscoveryProvider] | None = None,
         geoip: GeoIp | None = None,
@@ -276,6 +371,7 @@ class Worker:
         self._sleep = sleep
         self._log = logger or get_logger("queue")
         self._policy_factory = policy_factory
+        self._perimeter_policy_factory = perimeter_policy_factory
         self._self_protection = self_protection or SelfProtection(
             configured_deny=config.deny_networks
         )
@@ -369,6 +465,8 @@ class Worker:
                 "The profile lists a check this worker does not know.",
                 False,
             )
+        if spec.perimeter:
+            return self._perimeter_refusal(spec)
         if ("discovery" in spec.checks or "lookalike" in spec.checks) and (
             spec.active or spec.active_checks
         ):
@@ -395,6 +493,23 @@ class Worker:
             return (exc.code, str(exc), False)
         return None
 
+    def _perimeter_refusal(self, spec: JobSpec) -> tuple[str, str, bool] | None:
+        """Perimeter jobs: network-tier checks only, an active profile, active scanning enabled.
+        Address-level scope is enforced by :class:`PerimeterPolicy` (built next)."""
+        if any(tier_of(check) != "network" for check in spec.checks):
+            return ("scope_rejected", "Perimeter jobs run network-tier checks only.", False)
+        if self._config.active_scanning_enabled is not True:
+            return (
+                "active_scanning_disabled",
+                "The profile is active; active scanning is disabled on this worker.",
+                False,
+            )
+        if not spec.active:
+            return ("invalid_profile", "A non-active profile lists connecting checks.", False)
+        if not spec.targets or len(spec.targets) > spec.max_targets:
+            return ("scope_rejected", "The job's target count is not allowed.", False)
+        return None
+
     def process_job(self, raw: dict[str, Any]) -> None:
         try:
             spec = parse_job(raw)
@@ -417,14 +532,22 @@ class Worker:
         if spec.active_checks:
             self._refresh_self_protection()
             try:
-                policy = self._policy_factory(
-                    job_id=spec.id,
-                    snapshot=spec.snapshot,
-                    target_hostnames=[t.hostname for t in spec.targets],
-                    # Operator deny list + this host's own and egress networks.
-                    deny_networks=self._self_protection.deny_networks(),
-                    active_scanning_enabled=self._config.active_scanning_enabled,
-                )
+                if spec.perimeter:
+                    policy = self._perimeter_policy_factory(
+                        job_id=spec.id,
+                        snapshot=spec.snapshot,
+                        deny_networks=self._self_protection.deny_networks(),
+                        active_scanning_enabled=self._config.active_scanning_enabled,
+                    )
+                else:
+                    policy = self._policy_factory(
+                        job_id=spec.id,
+                        snapshot=spec.snapshot,
+                        target_hostnames=[t.hostname for t in spec.targets],
+                        # Operator deny list + this host's own and egress networks.
+                        deny_networks=self._self_protection.deny_networks(),
+                        active_scanning_enabled=self._config.active_scanning_enabled,
+                    )
             except ScopeError as exc:
                 self._report_failure(spec.id, spec.attempt, exc.code, str(exc), False)
                 return
@@ -540,7 +663,7 @@ class Worker:
     ) -> None:
         limiter = RateLimiter(spec.rate_per_second, monotonic=self._monotonic, sleep=self._sleep)
         resolver = self._resolver_factory(spec.connect_seconds)
-        apex = normalise_hostname(spec.domain)
+        apex = "" if spec.perimeter else normalise_hostname(spec.domain)
         run = _TargetRun(
             spec=spec,
             apex=apex,
@@ -557,6 +680,8 @@ class Worker:
                 target_seconds=spec.target_seconds,
                 nmap_path=self._config.nmap_path,
                 nmap_available=self._config.nmap_available if "tcp_ports" in spec.checks else False,
+                sweep=spec.port_sweep,
+                perimeter_excluded=spec.perimeter_excluded,
             ),
         )
         executor = ThreadPoolExecutor(max_workers=spec.concurrency, thread_name_prefix="check")
@@ -586,8 +711,9 @@ class Worker:
         spec, control = run.spec, run.control
         if control.should_stop():
             return None
-        hostname = normalise_hostname(target.hostname)
-        is_apex = hostname == run.apex
+        # Perimeter targets are canonical IP texts (validated in parse_job), never names.
+        hostname = target.hostname if spec.perimeter else normalise_hostname(target.hostname)
+        is_apex = not spec.perimeter and hostname == run.apex
         observations: list[dict[str, Any]] = []
         codes: list[str] = []
         sink = observations.append
@@ -605,7 +731,7 @@ class Worker:
         geo = self._geoip.country if self._geoip is not None and self._geoip.enabled else None
         discovery_ran: list[bool] = []
 
-        def discover(_policy: ScopePolicy | None) -> None:
+        def discover(_policy: AnyPolicy | None) -> None:
             if self._discovery is None:
                 raise CheckFailed("discovery_unavailable", "No discovery provider configured.")
             outcome = run_discovery(
@@ -616,7 +742,7 @@ class Worker:
                 raise CheckFailed("discovery_provider_error", "Provider returned unusable data.")
             discovery_ran.append(True)
 
-        def network(_policy: ScopePolicy | None) -> None:
+        def network(_policy: AnyPolicy | None) -> None:
             if self._network is None:
                 raise CheckFailed("network_unavailable", "No RDAP network client configured.")
             # Its own time budget (targetSeconds), after discovery used the target's.
@@ -636,7 +762,7 @@ class Worker:
 
         lookalike_ran: list[bool] = []
 
-        def lookalikes(_policy: ScopePolicy | None) -> None:
+        def lookalikes(_policy: AnyPolicy | None) -> None:
             # Server-generated candidates from the snapshot; public resolvers only, never contacted.
             candidates = parse_candidates(spec.snapshot, hostname)
             run_lookalikes(resolver, target.id, candidates, ctx, sink, concurrency=spec.concurrency)
@@ -644,7 +770,7 @@ class Worker:
 
         def guarded(
             names: tuple[str, ...],
-            fn: Callable[[ScopePolicy | None], None],
+            fn: Callable[[AnyPolicy | None], None],
             *,
             connecting: bool = True,
         ) -> None:
@@ -674,7 +800,31 @@ class Worker:
                     jobId=spec.id, targetId=target.id, check=names[0], errorCode=exc.code,
                 )  # fmt: skip
 
+        port_names = ("tcp_ports",) + (
+            ("service_identification",) if "service_identification" in checks else ()
+        )
         try:
+            if spec.perimeter:
+                # Network tier only, one address: two-stage port scan, then web probes of the
+                # open web ports. No name is resolved and no SNI is sent.
+                open_ports: list[PortResult] = []
+                if "tcp_ports" in checks:
+                    guarded(
+                        port_names,
+                        lambda policy: open_ports.extend(
+                            check_tcp_ports_address(
+                                policy, target.id, hostname, ctx, sink, run.ports
+                            )
+                        ),
+                    )
+                if "perimeter_web" in checks and open_ports:
+                    guarded(
+                        ("perimeter_web",),
+                        lambda policy: check_perimeter_web(
+                            policy, target.id, hostname, open_ports, ctx, sink
+                        ),
+                    )
+                return target_outcome(target.id, observations, codes)
             # Passive tier: resolvers and registries only.
             if "dns" in checks:
                 guarded(
@@ -724,9 +874,6 @@ class Worker:
                     )
                 # Network tier: approved networks only.
                 if "tcp_ports" in checks:
-                    port_names = ("tcp_ports",) + (
-                        ("service_identification",) if "service_identification" in checks else ()
-                    )
                     guarded(
                         port_names,
                         lambda policy: check_tcp_ports(

@@ -446,3 +446,237 @@ def test_host_timeout_is_capped_by_the_remaining_budget(nmap_runs):
     argv, timeout = runs[0]
     assert argv[argv.index("--host-timeout") + 1] == "120s"
     assert timeout == 150
+
+
+# -- perimeter: range form, two stages, sweep summary, SYN-proxy guard, exclusions -------------
+
+
+def assert_port_sweep_schema(o):
+    """Mirror of portSweepObservationSchema (packages/shared/src/api/observations.ts)."""
+    from .test_tls_checks import COMMON, _ip, assert_common
+
+    assert set(o) == COMMON | {
+        "ipAddress", "protocol", "portFrom", "portTo", "open", "closed", "filtered",
+        "synProxySuspected",
+    }  # fmt: skip
+    assert o["kind"] == "port_sweep"
+    assert_common(o)
+    _ip(o["ipAddress"])
+    assert o["protocol"] == "tcp"
+    assert 1 <= o["portFrom"] <= o["portTo"] <= 65535
+    for key in ("open", "closed", "filtered"):
+        assert isinstance(o[key], int) and not isinstance(o[key], bool) and o[key] >= 0
+    assert isinstance(o["synProxySuspected"], bool)
+
+
+def test_argv_range_form():
+    argv = build_nmap_argv(
+        "/usr/bin/nmap", [V4], (1, 65535), service_identification=False,
+        rate_per_second=10, concurrency=1, host_timeout_seconds=2400,
+    )  # fmt: skip
+    assert argv == [
+        "/usr/bin/nmap", "-sT", "-Pn", "-n", "--unprivileged",
+        "--max-retries", "1",
+        "--host-timeout", "2400s",
+        "--max-rate", "100",
+        "--max-parallelism", "4",
+        "-p", "1-65535",
+        "-oX", "-",
+        "198.51.100.7",
+    ]  # fmt: skip
+    assert "-sV" not in argv
+
+
+@pytest.mark.parametrize(
+    "bad", [(0, 10), (10, 5), (1, 65536), (True, 5), ("1", "5"), (1.0, 5), (1, 2, 3), ()]
+)
+def test_invalid_port_ranges_are_refused(bad):
+    with pytest.raises(CheckFailed) as err:
+        build_nmap_argv("/usr/bin/nmap", [V4], bad, service_identification=False,
+                        rate_per_second=1, concurrency=1, host_timeout_seconds=60)  # fmt: skip
+    assert err.value.code == "invalid_profile"
+
+
+def sweep_settings(**overrides):
+    base = {"ports": (), "sweep": (1, 65535), "rate_per_second": 10, "concurrency": 1,
+            "target_seconds": 2400}  # fmt: skip
+    return settings(**{**base, **overrides})
+
+
+def sweep(policy, sett=None, ctx=None, ip="198.51.100.7"):
+    out = []
+    result = port_checks.check_tcp_ports_address(
+        policy, TARGET_ID, ip, ctx or make_ctx(), out.append, sett or sweep_settings()
+    )
+    return result, out
+
+
+def extraports(state, count):
+    return f'<extraports state="{state}" count="{count}"><extrareasons reason="x" count="{count}"/></extraports>'  # noqa: E501
+
+
+def test_two_stage_only_open_ports_get_sv(nmap_runs):
+    runs, outputs = nmap_runs
+    outputs.extend([
+        nmap_xml(host("198.51.100.7", port(22, "open") + port(80, "open") + port(443, "closed")
+                      + extraports("filtered", 65532))),
+        nmap_xml(host("198.51.100.7",
+                      port(22, "open", service='<service name="ssh" product="OpenSSH"/>')
+                      + port(80, "open", service='<service name="http"/>'))),
+    ])  # fmt: skip
+    policy = FakePolicy()
+    result, _out = sweep(policy)
+    assert len(runs) == 2
+    stage1, stage2 = runs[0][0], runs[1][0]
+    assert stage1[stage1.index("-p") + 1] == "1-65535" and "-sV" not in stage1
+    assert stage2[stage2.index("-p") + 1] == "22,80"
+    assert stage2[stage2.index("-sV") : stage2.index("-sV") + 2] == ["-sV", "--version-light"]
+    assert [(r.port, r.state, r.service, r.product) for r in result] == [
+        (22, "open", "ssh", "OpenSSH"), (80, "open", "http", None),
+    ]  # fmt: skip
+    # Destination re-validated before each stage, never resolved.
+    assert policy.calls.count(("assert_destination", "198.51.100.7", "network")) >= 2
+    assert not any(c[0] == "resolve" for c in policy.calls)
+
+
+def test_sweep_emits_only_open_ports_and_one_summary(nmap_runs):
+    _runs, outputs = nmap_runs
+    outputs.extend([
+        nmap_xml(host("198.51.100.7", port(22, "open") + port(443, "open") + port(8443, "open")
+                      + extraports("filtered", 65532))),
+        nmap_xml(host("198.51.100.7", port(22, "open", service='<service name="ssh"/>'))),
+    ])  # fmt: skip
+    _result, out = sweep(FakePolicy())
+    ports = [o for o in out if o["kind"] == "port"]
+    (summary,) = [o for o in out if o["kind"] == "port_sweep"]
+    assert len(out) == 4
+    for o in ports:
+        assert_port_schema(o)
+    assert [(o["port"], o["state"], o["service"]) for o in ports] == [
+        (22, "open", "ssh"), (443, "open", None), (8443, "open", None),
+    ]  # fmt: skip
+    assert_port_sweep_schema(summary)
+    assert summary["ipAddress"] == "198.51.100.7"
+    assert (summary["portFrom"], summary["portTo"]) == (1, 65535)
+    assert (summary["open"], summary["closed"], summary["filtered"]) == (3, 0, 65532)
+    assert summary["synProxySuspected"] is False
+    assert summary["resultStatus"] == "success"
+
+
+def test_syn_proxy_suspected_skips_stage_two(nmap_runs):
+    runs, outputs = nmap_runs
+    open_ports = "".join(port(p, "open") for p in range(1, 601))
+    outputs.append(nmap_xml(host("198.51.100.7", open_ports + extraports("closed", 64935))))
+    result, out = sweep(FakePolicy())
+    assert result == []
+    assert len(runs) == 1
+    (summary,) = out
+    assert_port_sweep_schema(summary)
+    assert summary["synProxySuspected"] is True
+    assert (summary["open"], summary["closed"], summary["filtered"]) == (600, 64935, 0)
+
+
+def test_sweep_with_all_ports_filtered_reports_counts_and_no_ports(nmap_runs):
+    runs, outputs = nmap_runs
+    outputs.append(nmap_xml(host("198.51.100.7", extraports("filtered", 65535))))
+    result, out = sweep(FakePolicy())
+    assert result == [] and len(runs) == 1
+    (summary,) = out
+    assert (summary["open"], summary["closed"], summary["filtered"]) == (0, 0, 65535)
+    assert summary["resultStatus"] == "success"
+
+
+def test_sweep_host_timeout_is_partial_but_keeps_open_ports(nmap_runs):
+    _runs, outputs = nmap_runs
+    timed_out = (
+        '<host timedout="true"><address addr="198.51.100.7" addrtype="ipv4"/>'
+        f"<ports>{port(22, 'open')}</ports></host>"
+    )
+    outputs.extend([nmap_xml(timed_out), nmap_xml(host("198.51.100.7", port(22, "open")))])
+    _result, out = sweep(FakePolicy())
+    (summary,) = [o for o in out if o["kind"] == "port_sweep"]
+    assert summary["resultStatus"] == "partial"
+    assert [(o["port"], o["state"]) for o in out if o["kind"] == "port"] == [(22, "open")]
+
+
+def test_sweep_counts_larger_than_the_range_are_refused(nmap_runs):
+    _runs, outputs = nmap_runs
+    outputs.append(nmap_xml(host("198.51.100.7", extraports("filtered", 70000))))
+    with pytest.raises(CheckFailed) as err:
+        sweep(FakePolicy())
+    assert err.value.code == "nmap_output_invalid"
+
+
+def test_sweep_without_the_host_in_the_report_is_a_failure(nmap_runs):
+    _runs, outputs = nmap_runs
+    outputs.append(nmap_xml(host("198.51.100.99", port(22, "open"))))
+    with pytest.raises(CheckFailed) as err:
+        sweep(FakePolicy())
+    assert err.value.code == "nmap_no_results"
+
+
+def test_stage_two_failure_keeps_stage_one_ports_as_partial(nmap_runs, monkeypatch):
+    calls = []
+
+    def fake(argv, *, timeout, should_stop=lambda: False, **_kw):
+        calls.append(argv)
+        if "-sV" in argv:
+            raise CheckFailed("nmap_timeout")
+        return nmap_xml(host("198.51.100.7", port(22, "open") + extraports("closed", 65534)))
+
+    monkeypatch.setattr(port_checks, "run_nmap", fake)
+    result, out = sweep(FakePolicy())
+    assert [r.port for r in result] == [22]
+    (port_obs,) = [o for o in out if o["kind"] == "port"]
+    assert port_obs["resultStatus"] == "partial" and port_obs["service"] is None
+    (summary,) = [o for o in out if o["kind"] == "port_sweep"]
+    assert summary["resultStatus"] == "success"  # the sweep itself completed
+
+
+def test_address_check_refused_destination_never_runs_nmap(nmap_runs):
+    runs, _ = nmap_runs
+    with pytest.raises(ScopeError):
+        sweep(FakePolicy(refuse={"198.51.100.7"}))
+    assert runs == []
+
+
+def test_list_scan_two_stages_emit_every_state_and_no_summary(nmap_runs):
+    runs, outputs = nmap_runs
+    outputs.extend([
+        nmap_xml(host("198.51.100.7", port(22, "open") + port(80, "closed")
+                      + port(443, "filtered"))),
+        nmap_xml(host("198.51.100.7", port(22, "open", service='<service name="ssh"/>'))),
+    ])  # fmt: skip
+    result, out = sweep(FakePolicy(), settings(ports=(22, 80, 443)))
+    assert runs[0][0][runs[0][0].index("-p") + 1] == "22,80,443" and "-sV" not in runs[0][0]
+    assert runs[1][0][runs[1][0].index("-p") + 1] == "22" and "-sV" in runs[1][0]
+    assert [(o["port"], o["state"], o["service"]) for o in out] == [
+        (22, "open", "ssh"), (80, "closed", None), (443, "filtered", None),
+    ]  # fmt: skip
+    assert [r.port for r in result] == [22]
+
+
+def test_ipv6_sweep_uses_the_ipv6_flag(nmap_runs):
+    runs, outputs = nmap_runs
+    outputs.append(nmap_xml(host("2001:db8:1::7", extraports("closed", 65535), addrtype="ipv6")))
+    _result, out = sweep(FakePolicy(), ip="2001:db8:1::7")
+    assert "-6" in runs[0][0] and runs[0][0][-1] == "2001:db8:1::7"
+    assert out[0]["ipAddress"] == "2001:db8:1::7"
+
+
+def test_excluded_addresses_are_not_scanned(nmap_runs):
+    runs, outputs = nmap_runs
+    outputs.append(nmap_xml(host("198.51.100.8", port(22, "open"))))
+    policy = FakePolicy({"network": {"www.example.com": ["198.51.100.7", "198.51.100.8"]}})
+    excluded = (ipaddress.ip_network("198.51.100.7/32"),)
+    out = check(policy, settings(perimeter_excluded=excluded))
+    assert [r[0][-1] for r in runs] == ["198.51.100.8"]
+    assert [o["ipAddress"] for o in out] == ["198.51.100.8"]
+    assert ("assert_destination", "198.51.100.7", "network") not in policy.calls
+
+
+def test_all_addresses_excluded_returns_without_results_or_failure(nmap_runs):
+    runs, _ = nmap_runs
+    policy = FakePolicy({"network": {"www.example.com": ["198.51.100.7"]}})
+    out = check(policy, settings(perimeter_excluded=(ipaddress.ip_network("198.51.100.0/24"),)))
+    assert out == [] and runs == []

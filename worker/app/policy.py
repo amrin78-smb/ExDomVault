@@ -46,7 +46,7 @@ WEB_TIER_CHECKS: frozenset[str] = frozenset(
     {"tls_certificate", "http_availability", "http_headers"}
 )
 NETWORK_TIER_CHECKS: frozenset[str] = frozenset(
-    {"tcp_ports", "service_identification", "tls_configuration"}
+    {"tcp_ports", "service_identification", "tls_configuration", "perimeter_web"}
 )
 
 # ScopeError codes raised by this module (also used as target errorCodes and in logs).
@@ -238,6 +238,87 @@ def address_prohibited_reason(address: IPAddress) -> str | None:
 # Policy
 
 
+def parse_deny_networks(deny_networks: Iterable[Any]) -> tuple[IPNetwork, ...]:
+    """The operator deny list (plus self-protection networks). Fails closed: one malformed entry
+    raises ScopeError(``scope_rejected``)."""
+    deny: list[IPNetwork] = []
+    for raw in deny_networks:
+        try:
+            deny.append(parse_network(raw))
+        except ValueError as exc:
+            raise ScopeError(SCOPE_REJECTED, "A deny-list network is malformed.") from exc
+    return tuple(deny)
+
+
+def parse_approved_networks(raw_approved: Any, job_id: str) -> tuple[IPNetwork, ...]:
+    """A snapshot's ``approvedNetworks``. Malformed or over-broad entries (and a value that is not
+    a list) are ignored with a logged warning: that only shrinks scope."""
+    approved: list[IPNetwork] = []
+    if not isinstance(raw_approved, list | tuple):
+        raw_approved = []
+    for raw in raw_approved:
+        try:
+            network = parse_network(raw)
+        except ValueError:
+            log_event(
+                _LOG, logging.WARNING, "approved_network_ignored",
+                jobId=job_id, network=str(raw)[:64], reason="malformed",
+            )  # fmt: skip
+            continue
+        if network.prefixlen < MIN_APPROVED_PREFIX[network.version]:
+            log_event(
+                _LOG, logging.WARNING, "approved_network_ignored",
+                jobId=job_id, network=str(network), reason="too_broad",
+            )  # fmt: skip
+            continue
+        approved.append(network)
+    return tuple(approved)
+
+
+def shrink_networks(current: tuple[IPNetwork, ...], networks: Any) -> tuple[IPNetwork, ...]:
+    """The intersection of ``current`` with ``networks`` (a heartbeat's effective list). Never
+    widens; a malformed value (not a list) or entry counts as nothing approved."""
+    latest: list[IPNetwork] = []
+    for raw in networks if isinstance(networks, list | tuple) else []:
+        try:
+            network = parse_network(raw)
+        except ValueError:
+            continue
+        if network.prefixlen >= MIN_APPROVED_PREFIX[network.version]:
+            latest.append(network)
+    kept: list[IPNetwork] = []
+    for old in current:
+        for new in latest:
+            if old.version != new.version:
+                continue
+            if old.subnet_of(new):  # type: ignore[arg-type]
+                kept.append(old)
+            elif new.subnet_of(old):  # type: ignore[arg-type]
+                kept.append(new)
+    return tuple(dict.fromkeys(kept))
+
+
+def address_refusal_reason(
+    address: IPAddress,
+    tier: Tier,
+    approved_networks: tuple[IPNetwork, ...],
+    deny_networks: tuple[IPNetwork, ...],
+) -> str | None:
+    """Why ``address`` may not be contacted at ``tier``: a prohibited reason, ``deny_listed``,
+    ``network_not_approved`` (network tier outside every approved network) or ``passive_tier``;
+    None when allowed. Shared by :class:`ScopePolicy` and ``app.perimeter.PerimeterPolicy``."""
+    reason = address_prohibited_reason(address)
+    if reason is not None:
+        return reason
+    if any(address in network for network in deny_networks):
+        return DENY_LISTED
+    if tier == "network" and not any(address in n for n in approved_networks):
+        return NETWORK_NOT_APPROVED
+    if tier not in ("web", "network"):
+        return "passive_tier"
+    return None
+
+
 class AddressRefused(ScopeError):
     """An address failed validation. ``code`` is the ScopeError code; ``reason`` the detail
     (e.g. ``loopback``, ``deny_listed``, ``network_not_approved``)."""
@@ -313,40 +394,12 @@ class ScopePolicy:
             raise ScopeError(SCOPE_REJECTED, "The job's profile checks are malformed.")
         checks = frozenset(c for c in raw_checks if isinstance(c, str))
 
-        deny: list[IPNetwork] = []
-        for raw in deny_networks:
-            try:
-                deny.append(parse_network(raw))
-            except ValueError as exc:
-                raise ScopeError(SCOPE_REJECTED, "A deny-list network is malformed.") from exc
-
-        approved: list[IPNetwork] = []
-        raw_approved = snapshot.get("approvedNetworks") or []
-        if not isinstance(raw_approved, list | tuple):
-            raw_approved = []
-        for raw in raw_approved:
-            try:
-                network = parse_network(raw)
-            except ValueError:
-                log_event(
-                    _LOG, logging.WARNING, "approved_network_ignored",
-                    jobId=job_id, network=str(raw)[:64], reason="malformed",
-                )  # fmt: skip
-                continue
-            if network.prefixlen < MIN_APPROVED_PREFIX[network.version]:
-                log_event(
-                    _LOG, logging.WARNING, "approved_network_ignored",
-                    jobId=job_id, network=str(network), reason="too_broad",
-                )  # fmt: skip
-                continue
-            approved.append(network)
-
         policy = cls(
             job_id=job_id,
             domain=fqdn,
             checks=checks,
-            approved_networks=tuple(approved),
-            deny_networks=tuple(deny),
+            approved_networks=parse_approved_networks(snapshot.get("approvedNetworks"), job_id),
+            deny_networks=parse_deny_networks(deny_networks),
             active_scanning_enabled=active_scanning_enabled is True,
         )
 
@@ -381,24 +434,7 @@ class ScopePolicy:
         ``networks`` (the server's current effective list, from a heartbeat). It can only shrink:
         a network not covered by a currently approved one is never added, and a malformed value
         (not a list) or entry counts as nothing approved."""
-        current: list[IPNetwork] = []
-        for raw in networks if isinstance(networks, list | tuple) else []:
-            try:
-                network = parse_network(raw)
-            except ValueError:
-                continue
-            if network.prefixlen >= MIN_APPROVED_PREFIX[network.version]:
-                current.append(network)
-        kept: list[IPNetwork] = []
-        for old in self.approved_networks:
-            for new in current:
-                if old.version != new.version:
-                    continue
-                if old.subnet_of(new):  # type: ignore[arg-type]
-                    kept.append(old)
-                elif new.subnet_of(old):  # type: ignore[arg-type]
-                    kept.append(new)
-        shrunk = tuple(dict.fromkeys(kept))
+        shrunk = shrink_networks(self.approved_networks, networks)
         if shrunk != self.approved_networks:
             log_event(
                 _LOG, logging.WARNING, "approved_networks_shrunk",
@@ -454,16 +490,7 @@ class ScopePolicy:
     def refusal_reason(self, address: IPAddress, tier: Tier) -> str | None:
         """Why ``address`` may not be contacted at ``tier`` (prohibited reason, ``deny_listed`` or
         ``network_not_approved``), or None. Pure: no logging."""
-        reason = address_prohibited_reason(address)
-        if reason is not None:
-            return reason
-        if any(address in network for network in self.deny_networks):
-            return DENY_LISTED
-        if tier == "network" and not any(address in n for n in self.approved_networks):
-            return NETWORK_NOT_APPROVED
-        if tier not in ("web", "network"):
-            return "passive_tier"
-        return None
+        return address_refusal_reason(address, tier, self.approved_networks, self.deny_networks)
 
     def resolve(
         self, hostname: str, resolver: DnsResolver, *, tier: Tier, lifetime: float
@@ -611,7 +638,11 @@ __all__ = [
     "ScopePolicy",
     "Tier",
     "address_prohibited_reason",
+    "address_refusal_reason",
     "parse_address",
+    "parse_approved_networks",
+    "parse_deny_networks",
     "parse_network",
+    "shrink_networks",
     "tier_of",
 ]

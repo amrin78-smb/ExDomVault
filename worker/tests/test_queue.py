@@ -920,3 +920,313 @@ def test_heartbeat_without_approved_networks_keeps_the_policy(setup):
     assert holder.current.approved_networks == (ipaddress.ip_network("93.184.216.128/25"),)
     holder.shrink_approved_networks("93.184.216.0/24")  # not a list: nothing approved
     assert holder.current.approved_networks == ()
+
+
+# -- Perimeter jobs (IP targets inside approved networks; all network primitives faked) --------
+
+PERIM_ADDR = "93.184.216.34"
+PERIM_ADDR_2 = "93.184.216.35"
+PERIM_NETWORK = "93.184.216.0/24"
+PERIMETER_FULL_CONFIG = {
+    "active": True,
+    "checks": ["tcp_ports", "service_identification", "perimeter_web"],
+    "tcpPorts": [],
+    "portSweep": {"from": 1, "to": 65535},
+    "timeouts": {"connectMs": 5000, "readMs": 10000, "targetSeconds": 2400},
+    "concurrency": 1,
+    "ratePerSecond": 10,
+    "maxTargets": 256,
+}
+PERIMETER_QUICK_CONFIG = {
+    **PERIMETER_FULL_CONFIG,
+    "tcpPorts": [22, 80, 443, 8443],
+    "timeouts": {"connectMs": 5000, "readMs": 10000, "targetSeconds": 600},
+    "concurrency": 2,
+    "ratePerSecond": 1,
+}
+del PERIMETER_QUICK_CONFIG["portSweep"]
+
+
+def make_perimeter_job(
+    config=None, *, addresses=(PERIM_ADDR,), approved=(PERIM_NETWORK,), targets=None,
+    profile="perimeter_full", cidr=None,
+):  # fmt: skip
+    targets = targets if targets is not None else [
+        {"id": tid, "hostname": a, "ip": a}
+        for tid, a in zip((APEX_ID, WWW_ID, GONE_ID), addresses, strict=False)
+    ]  # fmt: skip
+    return {
+        "id": JOB_ID,
+        "attempt": 1,
+        "profile": profile,
+        "leaseExpiresAt": "2026-12-17T10:05:00.000Z",
+        "leaseSeconds": 300,
+        "heartbeatSeconds": 60,
+        "snapshot": {
+            "version": 1,
+            "kind": "perimeter",
+            "createdAt": "2026-12-17T10:00:00.000Z",
+            "requestedBy": None,
+            "trigger": "manual",
+            "perimeter": {
+                "targetId": "55555555-5555-4555-8555-555555555555",
+                "groupId": "66666666-6666-4666-8666-666666666666",
+                "cidr": cidr
+                or (f"{addresses[0]}/32" if ":" not in addresses[0] else f"{addresses[0]}/128"),
+                "label": "Head office firewall",
+            },
+            "profile": {
+                "key": profile,
+                "version": 1,
+                "config": copy.deepcopy(config or PERIMETER_FULL_CONFIG),
+            },
+            "addresses": list(addresses),
+            "approvedNetworks": list(approved),
+        },
+        "targets": targets,
+    }
+
+
+class FakeTlsSocket:
+    """A connected socket stand-in for perimeter_web: serves one canned HTTP response."""
+
+    def __init__(self, address, port, response=b"", tls=False, der=None):
+        self.address, self.port = str(address), port
+        self.response = response
+        self.tls_ok = tls
+        self.der = der
+        self.sent = b""
+        self.server_hostnames = []
+        self.closed = False
+
+    def settimeout(self, _t):
+        return None
+
+    def sendall(self, data):
+        self.sent += data
+
+    def recv(self, limit):
+        chunk, self.response = self.response[:limit], self.response[limit:]
+        return chunk
+
+    def close(self):
+        self.closed = True
+
+    def version(self):
+        return "TLSv1.2"
+
+    def getpeercert(self, binary_form=False):
+        return self.der
+
+
+class FakeNoSniContext:
+    def __init__(self):
+        self.server_hostnames = []
+
+    def wrap_socket(self, sock, server_hostname="unset"):
+        import ssl
+
+        self.server_hostnames.append(server_hostname)
+        sock.server_hostnames.append(server_hostname)
+        if not sock.tls_ok:
+            raise ssl.SSLError("wrong version number")
+        return sock
+
+
+@pytest.fixture
+def fake_perimeter_net(monkeypatch):
+    """Fakes net.connect_tcp (after the real destination check) and the no-SNI TLS context."""
+    from app import perimeter_web
+
+    state = {"connects": [], "responses": {}, "tls_ports": set(), "der": None}
+    context = FakeNoSniContext()
+    state["context"] = context
+
+    def connect(policy, address, port, *, timeout, tier):
+        ip = policy.assert_destination(address, tier=tier)
+        state["connects"].append((str(ip), port, tier))
+        body = state["responses"].get(port, b"HTTP/1.1 204 No Content\r\n\r\n")
+        return FakeTlsSocket(ip, port, body, tls=port in state["tls_ports"], der=state["der"])
+
+    monkeypatch.setattr(net, "connect_tcp", connect)
+    monkeypatch.setattr(perimeter_web, "_no_sni_context", lambda: context)
+    return state
+
+
+def perimeter_nmap(monkeypatch, *, stage1, stage2=None):
+    runs = []
+
+    def fake(argv, *, timeout, should_stop=lambda: False, **_kw):
+        runs.append(argv)
+        return stage2 if "-sV" in argv else stage1
+
+    monkeypatch.setattr(port_checks, "run_nmap", fake)
+    return runs
+
+
+def perimeter_worker(setup, tmp_path, job, **kwargs):
+    nmap = tmp_path / "nmap"
+    nmap.write_text("#!/bin/sh\nexit 1\n")  # never executed: run_nmap is faked
+    nmap.chmod(0o755)
+    return setup(
+        job,
+        env={
+            "EXDV_ACTIVE_SCANNING_ENABLED": "true",
+            "EXDV_PROFILES": "perimeter_quick,perimeter_full,standard",
+            "EXDV_NMAP_PATH": str(nmap),
+        },
+        **kwargs,
+    )
+
+
+def test_perimeter_full_job_end_to_end(setup, tmp_path, monkeypatch, fake_perimeter_net):
+    from .test_port_checks import assert_port_sweep_schema
+
+    stage1 = nmap_xml(
+        host(PERIM_ADDR, port(443, "open") + port(8080, "open")
+             + '<extraports state="filtered" count="65533"/>')
+    )  # fmt: skip
+    stage2 = nmap_xml(
+        host(PERIM_ADDR,
+             port(443, "open", service='<service name="https" product="FortiGate"/>')
+             + port(8080, "open", service='<service name="http-proxy" method="probed"/>'))
+    )  # fmt: skip
+    runs = perimeter_nmap(monkeypatch, stage1=stage1, stage2=stage2)
+    fake_perimeter_net["tls_ports"] = {443}
+    fake_perimeter_net["der"] = make_cert(sans=("fw.example.com",))
+    fake_perimeter_net["responses"] = {
+        443: b"HTTP/1.1 302 Found\r\nLocation: https://vpn.example.com/\r\n\r\n",
+        8080: b"HTTP/1.1 200 OK\r\nServer: Apache\r\n\r\n<title>Admin</title>",
+    }
+    worker, api, resolver, _ = perimeter_worker(setup, tmp_path, make_perimeter_job())
+    worker.run_once()
+
+    assert "failures" not in [e for e, _ in api.calls]
+    results = api.endpoint_calls("results")
+    assert results[-1]["complete"] is True
+    targets = {t["targetId"]: t for r in results for t in r["targets"]}
+    assert targets == {APEX_ID: {"targetId": APEX_ID, "status": "succeeded"}}
+    observations = [o for r in results for o in r["observations"]]
+    kinds = sorted(o["kind"] for o in observations)
+    assert kinds == ["http", "http", "port", "port", "port_sweep", "tls"]
+
+    # Stage 1: range form without -sV; stage 2: -sV on the open ports only.
+    assert len(runs) == 2
+    assert runs[0][runs[0].index("-p") + 1] == "1-65535" and "-sV" not in runs[0]
+    assert runs[0][runs[0].index("--max-rate") + 1] == "100"
+    assert runs[1][runs[1].index("-p") + 1] == "443,8080" and "-sV" in runs[1]
+    assert all(r[-1] == PERIM_ADDR for r in runs)
+
+    ports = sorted(
+        (o["port"], o["state"], o["service"]) for o in observations if o["kind"] == "port"
+    )
+    assert ports == [(443, "open", "https"), (8080, "open", "http-proxy")]
+    for o in observations:
+        if o["kind"] == "port":
+            assert_port_schema(o)
+    (summary,) = [o for o in observations if o["kind"] == "port_sweep"]
+    assert_port_sweep_schema(summary)
+    assert (summary["open"], summary["closed"], summary["filtered"]) == (2, 0, 65533)
+    assert summary["synProxySuspected"] is False and summary["resultStatus"] == "success"
+
+    (tls,) = [o for o in observations if o["kind"] == "tls"]
+    assert_tls_schema(tls)
+    assert (tls["hostname"], tls["ipAddress"], tls["port"]) == (PERIM_ADDR, PERIM_ADDR, 443)
+    assert tls["hostnameMatches"] is None
+    http = {o["url"]: o for o in observations if o["kind"] == "http"}
+    assert set(http) == {f"https://{PERIM_ADDR}:443/", f"http://{PERIM_ADDR}:8080/"}
+    assert (
+        http[f"https://{PERIM_ADDR}:443/"]["evidence"]["redirectTo"] == "https://vpn.example.com/"
+    )
+    assert http[f"http://{PERIM_ADDR}:8080/"]["evidence"]["title"] == "Admin"
+    for o in http.values():
+        assert_http_schema(o)
+        assert o["finalUrl"] is None and o["redirectCount"] == 0
+
+    # No SNI anywhere, no name resolution, and every connection went to the job's address.
+    assert fake_perimeter_net["context"].server_hostnames
+    assert all(h is None for h in fake_perimeter_net["context"].server_hostnames)
+    assert resolver.queries == []
+    assert {(ip, tier) for ip, _port, tier in fake_perimeter_net["connects"]} == {
+        (PERIM_ADDR, "network")
+    }
+
+
+def test_perimeter_quick_job_scans_the_port_list(setup, tmp_path, monkeypatch, fake_perimeter_net):
+    stage1 = nmap_xml(host(PERIM_ADDR, port(22, "open") + port(80, "closed")
+                           + port(443, "filtered") + port(8443, "filtered")))  # fmt: skip
+    stage2 = nmap_xml(host(PERIM_ADDR, port(22, "open", service='<service name="ssh"/>')))
+    runs = perimeter_nmap(monkeypatch, stage1=stage1, stage2=stage2)
+    job = make_perimeter_job(PERIMETER_QUICK_CONFIG, profile="perimeter_quick")
+    worker, api, _, _ = perimeter_worker(setup, tmp_path, job)
+    worker.run_once()
+    observations = [o for r in api.endpoint_calls("results") for o in r["observations"]]
+    assert runs[0][runs[0].index("-p") + 1] == "22,80,443,8443" and "-sV" not in runs[0]
+    assert runs[1][runs[1].index("-p") + 1] == "22" and "-sV" in runs[1]
+    assert sorted((o["port"], o["state"]) for o in observations if o["kind"] == "port") == [
+        (22, "open"), (80, "closed"), (443, "filtered"), (8443, "filtered"),
+    ]  # fmt: skip
+    assert not any(o["kind"] in ("port_sweep", "http", "tls") for o in observations)
+    assert fake_perimeter_net["connects"] == []  # ssh on 22 is not a web port
+
+
+def test_perimeter_job_with_a_non_network_check_is_refused(setup, tmp_path, monkeypatch):
+    runs = perimeter_nmap(monkeypatch, stage1=b"")
+    config = {**PERIMETER_QUICK_CONFIG, "checks": ["dns", "tcp_ports"]}
+    worker, api, resolver, _ = perimeter_worker(
+        setup, tmp_path, make_perimeter_job(config, profile="perimeter_quick")
+    )
+    worker.run_once()
+    (failure,) = api.endpoint_calls("failures")
+    assert failure["errorCode"] == "scope_rejected" and failure["retryable"] is False
+    assert runs == [] and resolver.queries == []
+
+
+def test_perimeter_job_refused_while_active_scanning_is_disabled(setup, monkeypatch):
+    runs = perimeter_nmap(monkeypatch, stage1=b"")
+    worker, api, _, _ = setup(make_perimeter_job(), env={"EXDV_PROFILES": "perimeter_full"})
+    worker.run_once()
+    (failure,) = api.endpoint_calls("failures")
+    assert failure["errorCode"] == "active_scanning_disabled"
+    assert runs == []
+
+
+def test_perimeter_heartbeat_shrink_stops_the_scan(setup, tmp_path, monkeypatch):
+    runs = perimeter_nmap(monkeypatch, stage1=b"")
+    worker, api, _, _ = perimeter_worker(setup, tmp_path, make_perimeter_job())
+    api.heartbeat_responses.append(
+        {"leaseExpiresAt": "2026-12-17T10:10:00.000Z", "cancelRequested": False,
+         "approvedNetworks": []}
+    )  # fmt: skip
+    worker.run_once()
+    targets = {t["targetId"]: t for r in api.endpoint_calls("results") for t in r["targets"]}
+    assert targets[APEX_ID] == {
+        "targetId": APEX_ID, "status": "failed", "errorCode": "network_not_approved",
+    }  # fmt: skip
+    assert runs == []
+
+
+def test_domain_job_skips_port_checks_on_perimeter_addresses(setup, tmp_path, monkeypatch):
+    from app.policy import ScopePolicy
+
+    runs = perimeter_nmap(monkeypatch, stage1=b"")
+    config = {**STANDARD_CONFIG, "checks": ["dns", "tcp_ports"], "tcpPorts": [22]}
+    job = make_job(config, profile="standard")
+    job["snapshot"]["approvedNetworks"] = [PERIM_NETWORK]
+    job["snapshot"]["perimeterExcluded"] = [f"{PERIM_ADDR}/32"]
+
+    class Resolver(FakeResolver):
+        def query(self, name, rdtype, lifetime):
+            if rdtype == "A" and name == "www.example.com":
+                return DnsAnswer(60, [PERIM_ADDR], name)
+            return super().query(name, rdtype, lifetime)
+
+    worker, api, _, _ = perimeter_worker(
+        setup, tmp_path, job, resolver=Resolver(), policy_factory=ScopePolicy.from_job
+    )
+    worker.run_once()
+    assert runs == []
+    targets = {t["targetId"]: t for r in api.endpoint_calls("results") for t in r["targets"]}
+    assert targets[WWW_ID] == {"targetId": WWW_ID, "status": "succeeded"}  # DNS evidence only
+    observations = [o for r in api.endpoint_calls("results") for o in r["observations"]]
+    assert not any(o["kind"] == "port" for o in observations)

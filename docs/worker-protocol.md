@@ -72,6 +72,17 @@ targets: [{ id, hostname, ip }] }`. `snapshot.profile.config` holds `active`, `c
 the job; `snapshot.approvedNetworks` is the job's network scope (creation-time snapshot intersected
 with the approvals still active at claim; always `[]` for passive profiles).
 
+**Perimeter jobs.** A perimeter snapshot has `kind: "perimeter"` and no `domain`/`targets`:
+`{ version: 1, kind: "perimeter", createdAt, requestedBy, trigger, perimeter: { targetId, groupId,
+cidr, label }, profile: { key, version, config }, addresses: string[] (1–256, canonical IP text),
+approvedNetworks: string[] }`. Claimed targets are `{ id, hostname, ip }` with `hostname = ip =` one
+of `addresses`. The profile config may carry `portSweep: { from, to }` (inclusive range, in place of
+`tcpPorts`, which is then `[]`; `perimeter_full` uses `1-65535`). Perimeter profiles list only network
+checks (`tcp_ports`, `service_identification`, `perimeter_web`); the worker must have
+`perimeter_quick` / `perimeter_full` in `EXDV_PROFILES` and active scanning enabled. Domain snapshots
+may carry `perimeterExcluded: string[]` (CIDRs, default `[]`): the worker runs no port check on
+addresses inside them. See [`scan-safety.md`](scan-safety.md#perimeter-ip-scanning).
+
 Rules the worker must follow:
 
 - `attempt` from `claim` is a fencing token: send it with every call. `409` means stop work on that job
@@ -441,6 +452,24 @@ version?, serviceMethod? }`. `tls_configuration` is accepted in profiles but not
   per-version handshakes; logged `check_not_implemented`); the negotiated version is recorded in
   `tls.protocolVersion`.
 
+Perimeter jobs produce (per address):
+
+- `port`: one per **open** port for a full sweep (stage-2 service data when available); every listed
+  port's state for a quick (port-list) scan. A port whose service identification failed is `partial`
+  with `evidence.serviceIdentification: "failed"`; non-open states from a timed-out run are `partial`.
+- `port_sweep` (full sweeps only, one per address): `ipAddress`, `protocol: "tcp"`, `portFrom`,
+  `portTo`, `open`, `closed`, `filtered` (stage-1 counts; `<extraports>` counted from `count`),
+  `synProxySuspected` (more than 512 open: no `port` observations are sent). `resultStatus` is
+  `partial` when Nmap stopped on its host timeout, otherwise `success`. Evidence:
+  `{ method: "nmap-sT", hostTimedOut }`.
+- `tls` (from `perimeter_web`, handshake without SNI): `hostname` = the IP, `hostnameMatches: null`,
+  evidence `{ sni: null }` (no chain verification; `trusted` is not reported).
+- `http` (from `perimeter_web`): `url` = `http(s)://<ip>:<port>/` (IPv6 bracketed), `ipAddress`,
+  `statusCode`, `finalUrl: null`, `redirectCount: 0`, `hstsEnabled: null`. Evidence:
+  `securityHeaders`, `server`, `xPoweredBy`, `title` (first `<title>` in the first 64 KB, whitespace
+  collapsed, ≤ 200 chars, or null), `redirectTo` (the `Location` header, never followed), `error`
+  (no response: `resultStatus` `error`/`timeout`, `statusCode` null).
+
 Hostnames in observations are validated syntactically (`packages/shared/src/hostname/labels.ts`
 `isValidHostname`): lowercase LDH A-labels of 1–63 characters, at least two labels, no empty labels;
 `dns` query names may additionally start with `_` service labels (`_dmarc.example.com`), or be a
@@ -455,26 +484,26 @@ the job's approved networks at ingestion time.
 
 Job-level codes (sent by the worker in `failures`, or set by the server when it refuses a job):
 
-| Code                                                                                                        | Meaning                                                                                                                                      |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discovery_provider_unavailable`                                                                            | Discovery provider transiently unavailable (timeout, 429, 5xx, connection error); reported with `retryable: true`.                           |
-| `cancelled`                                                                                                 | The worker stopped because `cancelRequested` was true (user cancel or authorisation withdrawn).                                              |
-| `profile_not_supported`, `unsupported_check`, `invalid_profile`, `invalid_job`                              | The worker refused the job before running anything (profile not in `EXDV_PROFILES`, unknown check, malformed job).                           |
-| `active_scanning_disabled`                                                                                  | Worker: active job while `EXDV_ACTIVE_SCANNING_ENABLED` is not `true`. Server: active job claimed while the server flag is off.              |
-| `scope_rejected`                                                                                            | Worker: a target outside the domain or not in the snapshot, too many targets, or a non-registrable job domain.                               |
-| `domain_missing`, `domain_not_authorised`, `monitoring_disabled`, `invalid_snapshot`, `no_approved_targets` | Server, at claim: the job is cancelled instead of being handed out. `no_approved_targets`: every remaining target's asset lost its approval. |
+| Code                                                                                                        | Meaning                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discovery_provider_unavailable`                                                                            | Discovery provider transiently unavailable (timeout, 429, 5xx, connection error); reported with `retryable: true`.                                                                                                                                               |
+| `cancelled`                                                                                                 | The worker stopped because `cancelRequested` was true (user cancel or authorisation withdrawn).                                                                                                                                                                  |
+| `profile_not_supported`, `unsupported_check`, `invalid_profile`, `invalid_job`                              | The worker refused the job before running anything (profile not in `EXDV_PROFILES`, unknown check, malformed job).                                                                                                                                               |
+| `active_scanning_disabled`                                                                                  | Worker: active job while `EXDV_ACTIVE_SCANNING_ENABLED` is not `true`. Server: active job claimed while the server flag is off.                                                                                                                                  |
+| `scope_rejected`                                                                                            | Worker: a target outside the domain or not in the snapshot, too many targets, or a non-registrable job domain; perimeter: a non-network check, or a snapshot address that is malformed, outside the target CIDR or approved networks, prohibited or deny-listed. |
+| `domain_missing`, `domain_not_authorised`, `monitoring_disabled`, `invalid_snapshot`, `no_approved_targets` | Server, at claim: the job is cancelled instead of being handed out. `no_approved_targets`: every remaining target's asset lost its approval.                                                                                                                     |
 
 Target-level codes (`targets[].errorCode`):
 
-| Code                                                                                                                                                                                                 | Meaning                                                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `asset_not_approved`                                                                                                                                                                                 | Server, at claim of an active job: the target's asset is no longer `approved` (rejected, suspended or deleted); the target is `skipped`.    |
-| `egress_ip_unknown`                                                                                                                                                                                  | Worker self-protection: the public egress IPv4 could not be detected and `EXDV_DENY_NETWORKS` is empty, so web/network checks fail closed.  |
-| `out_of_scope_host`, `cname_out_of_scope`, `cname_chain_invalid`, `no_allowed_address`, `prohibited_address`, `deny_listed`, `network_not_approved`, `check_not_allowed`, `active_scanning_disabled` | Scope validator refusals (`worker/app/policy.py`).                                                                                          |
-| `discovery_provider_error`, `discovery_unavailable`                                                                                                                                                  | Discovery: the provider returned unusable data (one `error` observation carries `errorClass`); no provider configured in this worker build. |
-| `lookalike_candidates_invalid`, `lookalike_resolution_failed`                                                                                                                                        | Lookalike check: the snapshot's candidate list is missing or malformed; every candidate failed to resolve (resolver outage).                |
-| `target_timeout`, `http_error`, `http_timeout`, `nmap_unavailable`, `nmap_timeout`, `nmap_failed`, `nmap_output_too_large`, `nmap_output_invalid`, `nmap_no_results`                                 | Check failures.                                                                                                                             |
-| `not_reported`                                                                                                                                                                                       | Server: the target was not reported before `complete: true`.                                                                                |
+| Code                                                                                                                                                                                                 | Meaning                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `asset_not_approved`                                                                                                                                                                                 | Server, at claim of an active job: the target's asset is no longer `approved` (rejected, suspended or deleted); the target is `skipped`.                                       |
+| `egress_ip_unknown`                                                                                                                                                                                  | Worker self-protection: the public egress IPv4 could not be detected and `EXDV_DENY_NETWORKS` is empty, so web/network checks fail closed.                                     |
+| `out_of_scope_host`, `cname_out_of_scope`, `cname_chain_invalid`, `no_allowed_address`, `prohibited_address`, `deny_listed`, `network_not_approved`, `check_not_allowed`, `active_scanning_disabled` | Scope validator refusals (`worker/app/policy.py`; perimeter jobs: `worker/app/perimeter.py`, which also refuses `scope_rejected` for an address that is not one of the job's). |
+| `discovery_provider_error`, `discovery_unavailable`                                                                                                                                                  | Discovery: the provider returned unusable data (one `error` observation carries `errorClass`); no provider configured in this worker build.                                    |
+| `lookalike_candidates_invalid`, `lookalike_resolution_failed`                                                                                                                                        | Lookalike check: the snapshot's candidate list is missing or malformed; every candidate failed to resolve (resolver outage).                                                   |
+| `target_timeout`, `http_error`, `http_timeout`, `nmap_unavailable`, `nmap_timeout`, `nmap_failed`, `nmap_output_too_large`, `nmap_output_invalid`, `nmap_no_results`                                 | Check failures.                                                                                                                                                                |
+| `not_reported`                                                                                                                                                                                       | Server: the target was not reported before `complete: true`.                                                                                                                   |
 
 RDAP failures are not target codes: they are recorded in the `registration` observation's
 `evidence.error` (`resultStatus` `error`/`timeout`). Besides the bootstrap/HTTP codes

@@ -28,11 +28,11 @@ Every check belongs to exactly one tier (`policy.tier_of`, `PASSIVE_TIER_CHECKS`
 `NETWORK_TIER_CHECKS`; mirrored server-side by `PASSIVE_CHECKS` / `WEB_CHECKS` / `NETWORK_CHECKS` in
 `packages/shared/src/api/scans.ts`). An unknown check is refused (`check_not_allowed`).
 
-| Tier    | Checks                                                     | May contact                                                                                                                                                                                                           |
-| ------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| passive | `dns`, `rdap`, `discovery`, `network`                      | Configured DNS resolvers, IANA RDAP bootstrap and the registry's RDAP server, `https://crt.sh/` and `https://api.certspotter.com/` (discovery only), the five RIR RDAP servers (`network` only). Never a target host. |
-| web     | `tls_certificate`, `http_availability`, `http_headers`     | Any **public** address an in-scope hostname resolves to (browser-like: one handshake / one GET per hop).                                                                                                              |
-| network | `tcp_ports`, `service_identification`, `tls_configuration` | Only public addresses **inside the job's admin-approved networks**.                                                                                                                                                   |
+| Tier    | Checks                                                                      | May contact                                                                                                                                                                                                           |
+| ------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| passive | `dns`, `rdap`, `discovery`, `network`                                       | Configured DNS resolvers, IANA RDAP bootstrap and the registry's RDAP server, `https://crt.sh/` and `https://api.certspotter.com/` (discovery only), the five RIR RDAP servers (`network` only). Never a target host. |
+| web     | `tls_certificate`, `http_availability`, `http_headers`                      | Any **public** address an in-scope hostname resolves to (browser-like: one handshake / one GET per hop).                                                                                                              |
+| network | `tcp_ports`, `service_identification`, `tls_configuration`, `perimeter_web` | Only public addresses **inside the job's admin-approved networks** (perimeter jobs: additionally only the job's listed addresses).                                                                                    |
 
 Outside any job, the worker also downloads the DB-IP "IP to Country Lite" file from the fixed URL
 `https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz` (at most monthly; redirects never
@@ -179,7 +179,9 @@ Built only by `port_checks.build_nmap_argv`; run by `run_nmap`:
 - `<R>` = clamp(round(`ratePerSecond` × 10), 1, 100); `<P>` = clamp(`concurrency` × 4, 1, 16);
   `<T>` = max(5, min(`targetSeconds`, remaining target budget)). Seeded profiles: standard `R=10`,
   `P=8`; deep `R=5`, `P=4`.
-- `<ports>`: the profile's `tcpPorts`, validated integers 1–65535, at most 1024, sorted and unique.
+- `<ports>`: the profile's `tcpPorts`, validated integers 1–65535, at most 1024, sorted and unique;
+  or, for a perimeter full sweep (`portSweep`), the range form `<from>-<to>` (validated integers,
+  `1 <= from <= to <= 65535`; seeded `1-65535`). The range form is the only addition to the template.
 - `-sV --version-light` only when the profile lists `service_identification`. `-6` for IPv6; IPv4 and
   IPv6 are separate runs. No `--script`, `-O`, `-sS`, `-A` or any other option exists in the template.
 - `<ip>`: canonical text of validated addresses (cannot start with `-`), each re-asserted with
@@ -204,6 +206,52 @@ Built only by `port_checks.build_nmap_argv`; run by `run_nmap`:
   `<!DOCTYPE nmaprun>` is refused. Only `(validated IP, profile port)` pairs become `port`
   observations; anything else Nmap reports is ignored. A run with no results fails the check
   (`nmap_no_results`), so an empty scan is never reported as "all closed".
+
+## Perimeter IP scanning
+
+Perimeter jobs (`snapshot.kind = "perimeter"`) scan IP addresses inside admin-approved networks
+without any domain. Worker code: `worker/app/perimeter.py` (`PerimeterPolicy`),
+`port_checks.check_tcp_ports_address`, `worker/app/perimeter_web.py`.
+
+- **Scope.** `PerimeterPolicy.from_job` refuses the job (`scope_rejected`, nothing runs) unless every
+  snapshot address is canonical IP text, inside the perimeter target's CIDR (IPv4 /24 or narrower,
+  IPv6 /128), inside an approved network, not prohibited and not deny-listed (operator list plus this
+  host's own and egress networks). `parse_job` rejects a claimed target whose `ip` differs from its
+  `hostname` or is not in `snapshot.addresses` (`invalid_job`). Before every Nmap stage and every
+  socket, `assert_destination` requires the address to be **one of the job's addresses** and to pass
+  the same checks as `ScopePolicy` at the network tier; heartbeat shrinks apply as for domain jobs.
+  Hostnames are never resolved (`resolve` / `assert_hostname` always refuse).
+- **Checks.** Network tier only: `tcp_ports`, `service_identification`, `perimeter_web`. A job listing
+  any other check (passive or web) is refused `scope_rejected`.
+- **Two stages per address.** Stage 1: the fixed template **without** `-sV` over the sweep range
+  (`-p 1-65535`) or the quick profile's port list. Stage 2: `-sV --version-light` on the ports stage 1
+  found open only (skipped when none). Full sweep rate: `ratePerSecond: 10` → `--max-rate 100`,
+  `concurrency: 1` → `--max-parallelism 4`, host timeout ≤ `targetSeconds` (2400 s). Quick:
+  `--max-rate 10`, `--max-parallelism 8`.
+- **SYN-proxy / tarpit guard.** More than 512 open ports in stage 1 (`SYN_PROXY_THRESHOLD`): stage 2 is
+  skipped, no `port` observations are sent, only the `port_sweep` summary with
+  `synProxySuspected: true`. Stage-1 output of a sweep may be up to 16 MB (a firewall answering all
+  65,535 ports produces ~9 MB of XML); other runs keep the 2 MB cap.
+- **Incomplete scans.** A sweep cut short by `--host-timeout` (Nmap's `timedout="true"`) produces a
+  `port_sweep` summary with `resultStatus: "partial"`; non-open port states of such a run are
+  `partial` too, so absence is never proven. A failed stage 2 keeps the stage-1 open ports as
+  `partial` observations without service data. `<extraports>` counts are read from their `count`
+  attribute; counts exceeding the range fail the check (`nmap_output_invalid`).
+- **`perimeter_web`.** For open ports whose service is `http`, `https`, `ssl/http` or `http-proxy`, or
+  whose number is 80, 443, 541, 4443, 8080, 8443, 8888 or 10443 (at most 32 per address): one TLS
+  handshake with **no SNI** (`server_hostname=None`, non-verifying context) through
+  `net.connect_tcp`, then one `GET /` over HTTPS (no SNI) or plain HTTP, `Host: <ip>:<port>`.
+  **Redirects are never followed** (the `Location` is recorded as evidence); no name from a
+  certificate or redirect is ever contacted or sent.
+- **Domain jobs on perimeter addresses.** Domain snapshots carry `perimeterExcluded` (perimeter target
+  CIDRs); `check_tcp_ports` drops resolved addresses inside them before scanning (logged
+  `perimeter_excluded`); when none remain the check ends without observations or failure.
+  Hostname-based TLS/HTTP checks are unchanged.
+
+Tests: `tests/test_perimeter.py`, `tests/test_perimeter_web.py`, the perimeter sections of
+`tests/test_port_checks.py` and `tests/test_queue.py`, and `tests/test_redteam.py` (perimeter
+snapshots listing `127.0.0.1`, `169.254.169.254`, `::ffff:10.0.0.1`, private, documentation or the
+worker's egress address open no socket and start no Nmap).
 
 ## Resource limits
 

@@ -32,6 +32,7 @@ NETWORK_CHECKS: frozenset[str] = frozenset(
         "tcp_ports",
         "service_identification",
         "tls_configuration",
+        "perimeter_web",
     }
 )
 KNOWN_CHECKS: frozenset[str] = PASSIVE_CHECKS | NETWORK_CHECKS

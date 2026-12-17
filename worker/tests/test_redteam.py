@@ -1306,6 +1306,80 @@ def test_secrets_never_reach_the_logs(setup, capsys, monkeypatch, nmap_spy, key_
 
 
 # ================================================================================================
+# 10b. Perimeter jobs: only the job's own, approved, public addresses are ever contacted
+
+
+@pytest.mark.parametrize(
+    "address,approved",
+    [
+        ("127.0.0.1", "127.0.0.0/8"),
+        ("169.254.169.254", "169.254.169.0/24"),
+        ("::ffff:10.0.0.1", "::ffff:10.0.0.0/120"),
+        ("10.0.0.1", "10.0.0.0/24"),
+        ("0.0.0.0", "0.0.0.0/24"),
+        ("198.51.100.77", "198.51.100.0/24"),  # the worker's own (fake) egress address
+    ],
+)
+def test_perimeter_job_with_prohibited_addresses_makes_no_socket(
+    setup, tmp_path, monkeypatch, sockets_created, connect_log, address, approved
+):
+    from .test_queue import make_perimeter_job, perimeter_nmap, perimeter_worker
+
+    runs = perimeter_nmap(monkeypatch, stage1=b"")
+    cidr = f"{address}/128" if ":" in address else f"{address}/32"
+    job = make_perimeter_job(addresses=(address,), approved=(approved,), cidr=cidr)
+    worker, api, resolver, _ = perimeter_worker(setup, tmp_path, job)
+    worker.run_once()
+    (failure,) = api.endpoint_calls("failures")
+    assert failure["errorCode"] in ("scope_rejected", "invalid_job")
+    assert failure["retryable"] is False
+    assert runs == [] and sockets_created == [] and connect_log == []
+    assert resolver.queries == []
+
+
+def test_perimeter_claim_cannot_add_an_address_outside_the_snapshot(
+    setup, tmp_path, monkeypatch, sockets_created
+):
+    from .test_queue import PERIM_ADDR, make_perimeter_job, perimeter_nmap, perimeter_worker
+
+    runs = perimeter_nmap(monkeypatch, stage1=b"")
+    other = "93.184.216.99"
+    job = make_perimeter_job(targets=[{"id": APEX_ID, "hostname": other, "ip": other}])
+    assert job["snapshot"]["addresses"] == [PERIM_ADDR]
+    worker, api, _, _ = perimeter_worker(setup, tmp_path, job)
+    worker.run_once()
+    assert api.endpoint_calls("failures")[0]["errorCode"] == "invalid_job"
+    assert runs == [] and sockets_created == []
+
+
+def test_perimeter_policy_never_connects_outside_its_address_list(sockets_created, connect_log):
+    from app.perimeter import PerimeterPolicy
+
+    policy = PerimeterPolicy.from_job(
+        job_id="j",
+        snapshot={
+            "kind": "perimeter",
+            "perimeter": {"cidr": "93.184.216.34/32"},
+            "profile": {"config": {"checks": ["tcp_ports", "perimeter_web"]}},
+            "addresses": ["93.184.216.34"],
+            "approvedNetworks": ["93.184.216.0/24"],
+        },
+        deny_networks=[],
+        active_scanning_enabled=True,
+    )
+    for address in ("93.184.216.35", "127.0.0.1", "::ffff:93.184.216.34", "93.184.216.034",
+                    PUBLIC_V4.replace("34", "35"), "2606:4700:4700::1111"):  # fmt: skip
+        with pytest.raises(ScopeError):
+            connect_tcp(policy, address, 443, timeout=1, tier="network")  # type: ignore[arg-type]
+    for tier in ("web", "passive"):
+        with pytest.raises(ScopeError):
+            connect_tcp(policy, "93.184.216.34", 443, timeout=1, tier=tier)  # type: ignore[arg-type]
+    with pytest.raises(ScopeError):
+        policy.resolve("www.example.com", Resolver(), tier="network", lifetime=1)
+    assert sockets_created == [] and connect_log == []
+
+
+# ================================================================================================
 # 11. Smoke check of the guard itself
 
 
