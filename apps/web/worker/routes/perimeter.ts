@@ -2,6 +2,7 @@ import {
   createExpectedPortRequestSchema,
   createPerimeterGroupRequestSchema,
   createPerimeterTargetRequestSchema,
+  perimeterScanRequestSchema,
   revokeExpectedPortRequestSchema,
   updatePerimeterTargetRequestSchema,
 } from '@exdomainvault/shared';
@@ -22,6 +23,7 @@ import {
   updateGroup,
   updateTarget,
 } from '../services/perimeter.ts';
+import { createPerimeterScan } from '../services/perimeter-scans.ts';
 import type { AppBindings } from '../types.ts';
 
 const actorOf = (c: Context<AppBindings>): Actor => ({
@@ -38,12 +40,13 @@ const updateGroupRequestSchema = z
     message: 'Provide at least one field to change.',
   });
 
-/** Perimeter IP scanning: groups, targets and expected-port markings. */
+/** Perimeter IP scanning: groups, targets, scan requests and expected-port markings. */
 export function perimeterRoutes(deps: { now?: () => Date } = {}) {
   const now = deps.now ?? (() => new Date());
   const manage = requirePermission('scan_policies:manage');
   const read = requirePermission('assets:read');
   const mark = requirePermission('findings:accept_risk');
+  const scan = requirePermission('scans:request');
   return new Hono<AppBindings>()
     .get('/groups', read, async (c) => {
       const db = await c.get('db')();
@@ -87,6 +90,21 @@ export function perimeterRoutes(deps: { now?: () => Date } = {}) {
       const body = await parseJsonBody(c, updatePerimeterTargetRequestSchema);
       const db = await c.get('db')();
       return c.json(await updateTarget(db, id, body, actorOf(c), now()));
+    })
+    .post('/targets/:id/scans', scan, async (c) => {
+      const id = uuidParam(c, 'id');
+      const body = await parseJsonBody(c, perimeterScanRequestSchema);
+      const db = await c.get('db')();
+      const jobId = await createPerimeterScan(
+        db,
+        id,
+        { mode: body.mode, reason: body.reason ?? null },
+        actorOf(c),
+        now(),
+        { activeScanningEnabled: c.get('config').activeScanningEnabled },
+      );
+      c.get('logger').info('perimeter_scan_requested', { targetId: id, jobId, mode: body.mode });
+      return c.json({ id: jobId }, 202);
     })
     .post('/targets/:id/expected-ports', mark, async (c) => {
       const id = uuidParam(c, 'id');

@@ -13,15 +13,27 @@ const DAY_MS = 86_400_000;
 
 /**
  * Observation tables and the key whose latest observation is always kept (RETENTION_POLICY).
- * `o` is the observation, `j` its scan job; keys are scoped to the job's domain, the same grouping
+ * `o` is the observation, `j` its scan job; keys are scoped to the job's domain (or perimeter
+ * target), the same grouping
  * the read models and change detection use.
  */
 const OBSERVATION_TABLES: { table: string; key: string }[] = [
   { table: 'dns_observations', key: 'j.domain_id, o.hostname, o.record_type' },
   { table: 'registration_observations', key: 'o.domain_id' },
-  { table: 'tls_observations', key: 'j.domain_id, o.hostname, o.ip_address, o.port' },
-  { table: 'http_observations', key: 'j.domain_id, o.url' },
-  { table: 'port_observations', key: 'j.domain_id, o.ip_address, o.port' },
+  // Perimeter jobs have no domain: their evidence is keyed by the perimeter target instead.
+  {
+    table: 'tls_observations',
+    key: 'coalesce(j.domain_id, j.perimeter_target_id), o.hostname, o.ip_address, o.port',
+  },
+  { table: 'http_observations', key: 'coalesce(j.domain_id, j.perimeter_target_id), o.url' },
+  {
+    table: 'port_observations',
+    key: 'coalesce(j.domain_id, j.perimeter_target_id), o.ip_address, o.port',
+  },
+  {
+    table: 'port_sweep_observations',
+    key: 'coalesce(j.domain_id, j.perimeter_target_id), o.ip_address, o.port_from, o.port_to',
+  },
   // Source too: the last discovery job's set is the "previous" set for change detection.
   { table: 'discovery_observations', key: 'o.domain_id, o.hostname, o.source' },
 ];

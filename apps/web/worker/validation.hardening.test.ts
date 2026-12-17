@@ -8,6 +8,7 @@
  * types, oversized fields, unknown keys and prototype keys must all be answered 400 with the
  * standard error envelope — never 500, and never with internal details.
  */
+import { schema } from '@exdomainvault/database';
 import { createTestDatabase, type TestDatabase } from '@exdomainvault/database/testing';
 import { ROLES, errorResponseSchema } from '@exdomainvault/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,8 @@ const HYPERDRIVE = { connectionString: 'postgres://u:p@db.example.invalid/app' }
 const clock = new Date('2026-10-23T10:00:00.000Z');
 let t: TestDatabase;
 let workerPublicKey: string;
+/** An existing perimeter group (target bodies must name one to pass validation). */
+let perimeterGroupId: string;
 
 const deps = (over: Partial<AppDeps> = {}): AppDeps => ({
   connect: async () => ({ db: t.db, close: async () => {} }),
@@ -78,6 +81,23 @@ const BODY_ROUTES: Record<string, () => Record<string, unknown>> = {
     reviewBy: REVIEW,
   }),
   'POST /approved-networks/:id/revoke': () => ({ reason: REASON }),
+  'POST /perimeter/groups': () => ({ name: `g-${Math.random().toString(36).slice(2, 8)}` }),
+  'PATCH /perimeter/groups/:id': () => ({ name: 'Head office' }),
+  'POST /perimeter/targets': () => ({
+    groupId: perimeterGroupId,
+    cidr: '8.8.8.10',
+    label: 'Gateway',
+    criticality: 'high',
+  }),
+  'PATCH /perimeter/targets/:id': () => ({ label: 'Gateway' }),
+  'POST /perimeter/targets/:id/scans': () => ({ mode: 'quick' }),
+  'POST /perimeter/targets/:id/expected-ports': () => ({
+    ip: '8.8.8.10',
+    port: 443,
+    note: 'Public web server',
+    reviewBy: REVIEW,
+  }),
+  'POST /perimeter/expected-ports/:id/revoke': () => ({ reason: REASON }),
   'POST /findings/bulk': () => ({ ids: [uuid()], status: 'acknowledged' }),
   'PATCH /findings/:id': () => ({ expectedStatus: 'open', status: 'acknowledged' }),
   'POST /findings/:id/comments': () => ({ body: 'Looking into it' }),
@@ -107,6 +127,7 @@ const NO_BODY_ROUTES = new Set([
   'POST /workers/:id/credentials/:credentialId/revoke',
   'POST /findings/:id/reassess',
   'POST /intel/feeds/sync',
+  'DELETE /perimeter/groups/:id',
 ]);
 
 /** Query-string probes per GET route that has a query schema (each must give 400). */
@@ -194,6 +215,11 @@ beforeAll(async () => {
   t = await createTestDatabase();
   for (const role of ROLES) await ensureUser(t, role);
   workerPublicKey = (await generateWorkerKey()).publicKey;
+  const [group] = await t.db
+    .insert(schema.perimeterGroups)
+    .values({ name: 'Hardening' })
+    .returning({ id: schema.perimeterGroups.id });
+  perimeterGroupId = group!.id;
 }, 30_000);
 afterAll(async () => {
   await t?.close();

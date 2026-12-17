@@ -1,5 +1,6 @@
 import { schema, type Database } from '@exdomainvault/database';
 import {
+  isPerimeterSnapshot,
   scopeSnapshotSchema,
   type ClaimedJob,
   type Observation,
@@ -11,6 +12,7 @@ import { ApiError } from '../lib/errors.ts';
 import { writeAudit } from './audit.ts';
 import { networkJobContext } from './discovered-networks.ts';
 import { activeNetworkCidrs, intersectNetworks } from './networks.ts';
+import { coveringNetwork } from './perimeter.ts';
 import {
   EMPTY_OBSERVATION_COUNTS,
   ingestObservations,
@@ -19,7 +21,7 @@ import {
 } from './observations.ts';
 import { domainAuthorisedForActive, type ScanJobRow, type ScanPolicy } from './scans.ts';
 
-const { assets, domains, scanJobResults, scanJobs, scanJobTargets } = schema;
+const { assets, domains, perimeterTargets, scanJobResults, scanJobs, scanJobTargets } = schema;
 
 /**
  * Durable job lifecycle (design §5.6, §13). PostgreSQL is the only source of truth:
@@ -80,19 +82,26 @@ export async function claimJob(
       if (!job) return { kind: 'none' as const };
 
       const snapshot = scopeSnapshotSchema.safeParse(job.scopeSnapshot);
-      let refusal = snapshot.success
-        ? await claimRefusal(
-            tx as unknown as Database,
-            job,
-            snapshot.data.profile.config.active,
-            snapshot.data.trigger,
-            now,
-            policy,
-          )
-        : 'invalid_snapshot';
+      let refusal =
+        !snapshot.success || snapshotMismatch(job, snapshot.data)
+          ? 'invalid_snapshot'
+          : await claimRefusal(
+              tx as unknown as Database,
+              job,
+              snapshot.data.profile.config.active,
+              snapshot.data.trigger,
+              now,
+              policy,
+            );
       // Active jobs contact hosts: a target whose asset approval was withdrawn while the job waited
-      // (rejected, suspended, deleted) is skipped, never dispatched.
-      if (!refusal && snapshot.success && snapshot.data.profile.config.active) {
+      // (rejected, suspended, deleted) is skipped, never dispatched. Perimeter jobs have no assets:
+      // their scope is the target's coverage by an active approved network (`claimRefusal`).
+      if (
+        !refusal &&
+        snapshot.success &&
+        snapshot.data.profile.config.active &&
+        job.jobType !== 'perimeter'
+      ) {
         const remaining = await skipUnapprovedTargets(tx as unknown as Database, job.id, now);
         if (remaining === 0) refusal = 'no_approved_targets';
       }
@@ -211,7 +220,9 @@ async function heldJobRefusal(
   policy: ScanPolicy,
 ): Promise<{ refusal: string | null; snapshot: ScopeSnapshot | null }> {
   const parsed = scopeSnapshotSchema.safeParse(job.scopeSnapshot);
-  if (!parsed.success) return { refusal: 'invalid_snapshot', snapshot: null };
+  if (!parsed.success || snapshotMismatch(job, parsed.data)) {
+    return { refusal: 'invalid_snapshot', snapshot: null };
+  }
   const refusal = await claimRefusal(
     tx,
     job,
@@ -270,6 +281,7 @@ async function claimRefusal(
   now: Date,
   policy: ScanPolicy,
 ): Promise<string | null> {
+  if (job.jobType === 'perimeter') return perimeterRefusal(db, job, now, policy);
   if (!active && trigger === 'manual') return null;
   if (active && !policy.activeScanningEnabled) return 'active_scanning_disabled';
   if (!job.domainId) return 'domain_missing';
@@ -277,6 +289,32 @@ async function claimRefusal(
   if (!domain) return 'domain_missing';
   if (active && !domainAuthorisedForActive(domain, now)) return 'domain_not_authorised';
   if (trigger === 'schedule' && !domain.monitoringEnabled) return 'monitoring_disabled';
+  return null;
+}
+
+/** A perimeter job must carry a perimeter snapshot, and only a perimeter job may (fail closed). */
+function snapshotMismatch(job: ScanJobRow, snapshot: ScopeSnapshot): boolean {
+  return (job.jobType === 'perimeter') !== isPerimeterSnapshot(snapshot);
+}
+
+/**
+ * Perimeter jobs (always active): the kill switch, the target still existing and enabled, and an
+ * active (not revoked, not expired) approved network covering the whole target right now.
+ */
+async function perimeterRefusal(
+  db: Database,
+  job: ScanJobRow,
+  now: Date,
+  policy: ScanPolicy,
+): Promise<string | null> {
+  if (!policy.activeScanningEnabled) return 'active_scanning_disabled';
+  if (!job.perimeterTargetId) return 'perimeter_target_missing';
+  const [target] = await db
+    .select({ cidr: perimeterTargets.cidr, enabled: perimeterTargets.enabled })
+    .from(perimeterTargets)
+    .where(eq(perimeterTargets.id, job.perimeterTargetId));
+  if (!target || !target.enabled) return 'perimeter_target_missing';
+  if (!(await coveringNetwork(db, target.cidr, now))) return 'network_not_approved';
   return null;
 }
 
@@ -364,13 +402,18 @@ export async function submitResults(
   return { accepted, status };
 }
 
-const ACTIVE_KINDS: ReadonlySet<Observation['kind']> = new Set(['tls', 'http', 'port']);
+const ACTIVE_KINDS: ReadonlySet<Observation['kind']> = new Set([
+  'tls',
+  'http',
+  'port',
+  'port_sweep',
+]);
 
 /**
  * As `submitResults`, also returning how many observations were stored (for logging).
  *
  * A job that is no longer authorised (see `claimRefusal`) is flagged for cancellation, and a
- * submission carrying active (tls/http/port) evidence for it is refused with 409 as a whole.
+ * submission carrying active (tls/http/port/port_sweep) evidence for it is refused with 409 as a whole.
  * Status-only and passive (dns/registration) submissions are still accepted so the job can wind down.
  * Active evidence for a target whose asset is no longer approved is refused the same way.
  */
@@ -451,6 +494,7 @@ async function submitResultsTx(
           id: scanJobTargets.id,
           assetId: scanJobTargets.assetId,
           targetHostname: scanJobTargets.targetHostname,
+          targetIp: scanJobTargets.targetIp,
         })
         .from(scanJobTargets)
         .where(and(eq(scanJobTargets.scanJobId, job.id), inArray(scanJobTargets.id, referenced)));

@@ -89,6 +89,20 @@ export const ROUTE_ACCESS: Record<string, Access> = {
   'GET /users/:id': user(ADMIN),
   'PATCH /users/:id': user(ADMIN),
 
+  // Perimeter IP scanning: read = assets:read, manage = scan_policies:manage, scan now =
+  // scans:request, expected ports = findings:accept_risk.
+  'GET /perimeter/groups': user(ALL),
+  'POST /perimeter/groups': user(ADMIN),
+  'PATCH /perimeter/groups/:id': user(ADMIN),
+  'DELETE /perimeter/groups/:id': user(ADMIN),
+  'GET /perimeter/targets': user(ALL),
+  'POST /perimeter/targets': user(ADMIN),
+  'GET /perimeter/targets/:id': user(ALL),
+  'PATCH /perimeter/targets/:id': user(ADMIN),
+  'POST /perimeter/targets/:id/scans': user(ANALYSTS),
+  'POST /perimeter/targets/:id/expected-ports': user(ANALYSTS),
+  'POST /perimeter/expected-ports/:id/revoke': user(ANALYSTS),
+
   'GET /settings/scan-schedule': user(READERS),
   'PUT /settings/scan-schedule': user(ADMIN),
   // Milestone 15: organisation names for network-ownership discovery.

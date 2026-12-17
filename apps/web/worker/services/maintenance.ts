@@ -13,6 +13,7 @@ import { backfillDueDates } from './sla.ts';
 import { checkWorkerOutage } from './ops.ts';
 import { scheduleBrandMonitoring } from './lookalikes.ts';
 import { runRetention } from './retention.ts';
+import { schedulePerimeterScans } from './perimeter-scans.ts';
 import { scheduleActiveScans } from './scan-schedule.ts';
 import { buildSnapshot, listProfiles } from './scans.ts';
 import { DISCOVERY_PROFILE_KEY, WORKER_SIGNATURE_MAX_SKEW_SECONDS } from '@exdomainvault/shared';
@@ -282,6 +283,18 @@ export async function runMaintenance(
       'active_jobs_scheduled',
       () =>
         scheduleActiveScans(
+          db,
+          now,
+          { activeScanningEnabled: opts.activeScanningEnabled === true },
+          logger,
+        ),
+    ],
+    // Perimeter IP ranges: a daily quick scan and the weekday share of the weekly full sweep per
+    // enabled target an active approved network covers (server switch required, like active scans).
+    [
+      'perimeter_jobs_scheduled',
+      () =>
+        schedulePerimeterScans(
           db,
           now,
           { activeScanningEnabled: opts.activeScanningEnabled === true },

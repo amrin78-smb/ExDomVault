@@ -15,6 +15,7 @@ import {
   type ScopeSnapshot,
 } from '@exdomainvault/shared';
 import { isWithinDomain } from '@exdomainvault/shared/hostname';
+import { canonicalCidr } from '@exdomainvault/shared/net';
 import { and, asc, count, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { firstRow } from '../lib/db.ts';
 import { ApiError } from '../lib/errors.ts';
@@ -191,6 +192,8 @@ export function buildSnapshot(
   now: Date,
   /** Active approved networks (active profiles only; passive snapshots never carry any). */
   approvedNetworks: readonly string[] = [],
+  /** Enabled perimeter target CIDRs (active profiles only): domain jobs skip port checks there. */
+  perimeterExcluded: readonly string[] = [],
 ): DomainScopeSnapshot {
   return {
     version: 1,
@@ -207,8 +210,17 @@ export function buildSnapshot(
     profile: { key: profile.key, version: profile.version, config: profile.config },
     targets,
     approvedNetworks: profile.config.active ? [...approvedNetworks] : [],
-    perimeterExcluded: [],
+    perimeterExcluded: profile.config.active ? [...perimeterExcluded] : [],
   };
+}
+
+/** Canonical CIDRs of every enabled perimeter target (a domain job's `perimeterExcluded`). */
+export async function enabledPerimeterCidrs(db: Database): Promise<string[]> {
+  const rows = await db
+    .select({ cidr: perimeterTargets.cidr })
+    .from(perimeterTargets)
+    .where(eq(perimeterTargets.enabled, true));
+  return [...new Set(rows.map((r) => canonicalCidr(r.cidr) ?? r.cidr))].sort();
 }
 
 export interface ScanPolicy {
@@ -301,6 +313,7 @@ export async function createScan(
       }
       // Networks are organisation-wide: an active job may probe any currently approved network.
       const networks = profile.config.active ? await activeNetworkCidrs(db2, now) : [];
+      const excluded = profile.config.active ? await enabledPerimeterCidrs(db2) : [];
       const snapshot = buildSnapshot(
         domain,
         profile,
@@ -309,6 +322,7 @@ export async function createScan(
         actor.userId,
         now,
         networks,
+        excluded,
       );
       const job = firstRow(
         await tx

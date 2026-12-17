@@ -152,8 +152,11 @@ export const tlsObservationSchema = z.strictObject({
    * (network tier) probes protocol support, so its address must lie in an approved network.
    */
   check: z.enum(TLS_OBSERVATION_CHECKS).default('tls_certificate'),
-  /** SNI hostname; must be the target's own hostname. */
-  hostname: hostnameSchema,
+  /**
+   * SNI hostname; must be the target's own hostname. Perimeter jobs (no SNI) send the target IP
+   * address itself (IPv4 or IPv6); the server accepts that only for perimeter jobs.
+   */
+  hostname: z.union([hostnameSchema, ipAddressSchema]),
   /** The validated address the connection was pinned to. */
   ipAddress: ipAddressSchema,
   port: z.int().min(1).max(65535),
@@ -172,7 +175,10 @@ export type TlsObservation = z.infer<typeof tlsObservationSchema>;
 export const httpObservationSchema = z.strictObject({
   kind: z.literal('http'),
   ...observationBase,
-  /** First URL requested (`http(s)://<hostname>[:port]/`); the host must be the target's hostname. */
+  /**
+   * First URL requested (`http(s)://<hostname>[:port]/`); the host must be the target's hostname.
+   * Perimeter jobs send IP-literal URLs of the target address (`http(s)://<ip>:<port>/`, IPv6 bracketed).
+   */
   url: z.string().max(2048),
   ipAddress: ipAddressSchema,
   statusCode: z.int().min(100).max(599).nullable(),

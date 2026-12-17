@@ -1,9 +1,289 @@
 import { schema, type Database } from '@exdomainvault/database';
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { type PerimeterScanMode, type PerimeterScopeSnapshot } from '@exdomainvault/shared';
+import {
+  canonicalCidr,
+  canonicalIp,
+  formatIp,
+  isProhibitedAddress,
+  parseCidr,
+} from '@exdomainvault/shared/net';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { firstRow } from '../lib/db.ts';
+import { ApiError } from '../lib/errors.ts';
+import { errorFields, type Logger } from '../lib/logger.ts';
 import { writeAudit } from './audit.ts';
-import type { Actor } from './domains.ts';
+import { isUniqueViolation, type Actor } from './domains.ts';
+import { activeNetworkCidrs } from './networks.ts';
+import { coveringNetwork } from './perimeter.ts';
+import { getProfile, type ScanPolicy } from './scans.ts';
 
-const { scanJobs, scanJobTargets } = schema;
+const { perimeterTargets, scanJobs, scanJobTargets } = schema;
+
+/** User-requested perimeter scans: behind domain scans (100) and alongside passive monitoring. */
+export const PERIMETER_MANUAL_PRIORITY = 200;
+/** Scheduled perimeter scans: behind scheduled active domain scans (220), ahead of discovery (250). */
+export const PERIMETER_SCHEDULE_PRIORITY = 230;
+/** Perimeter targets scheduled per cron run. */
+export const PERIMETER_SCHEDULE_BATCH = 30;
+/** A target gets at most one quick job, and one full-sweep share, within this window. */
+const PERIMETER_INTERVAL_HOURS = 23;
+
+const PROFILE_OF: Record<PerimeterScanMode, string> = {
+  quick: 'perimeter_quick',
+  full: 'perimeter_full',
+};
+
+/**
+ * Every address of a perimeter target, in order (a /24 gives 256, network and broadcast included;
+ * a single address gives 1). Refuses anything wider than a target may be (IPv4 /24, IPv6 /128).
+ */
+export function perimeterAddresses(cidr: string): string[] {
+  const c = parseCidr(cidr);
+  if (!c || (c.version === 4 && c.prefix < 24) || (c.version === 6 && c.prefix !== 128)) {
+    throw new Error(`Not a perimeter target range: ${cidr}`);
+  }
+  const size = c.version === 4 ? 2 ** (32 - c.prefix) : 1;
+  return Array.from({ length: size }, (_, i) =>
+    formatIp({ version: c.version, value: c.network + BigInt(i) }),
+  );
+}
+
+/** FNV-1a (32-bit) over the UTF-8 bytes of `text`. */
+export function fnv1a32(text: string): number {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * The UTC weekday (0 = Sunday) on which an address gets its weekly full sweep: a stable hash, so
+ * each address of a range is swept exactly once per 7 days and a range's sweep is spread over the week.
+ */
+export function fullSweepWeekday(ip: string): number {
+  return fnv1a32(canonicalIp(ip) ?? ip) % 7;
+}
+
+/**
+ * Queues a perimeter scan of one target (POST /perimeter/targets/:id/scans, or the scheduler with
+ * `actor` null). Fails closed: the kill switch, a disabled target, or a target no active approved
+ * network covers right now is refused. One `scan_job_targets` row per address (hostname = ip);
+ * `opts.addresses` narrows the job to some of the target's addresses (the weekly sweep share).
+ * The one-active-job-per-(target, profile) index turns a concurrent duplicate into 409.
+ */
+export async function createPerimeterScan(
+  db: Database,
+  targetId: string,
+  input: { mode: PerimeterScanMode; reason?: string | null },
+  actor: Actor | null,
+  now: Date,
+  policy: ScanPolicy,
+  opts: { addresses?: readonly string[]; trigger?: 'manual' | 'schedule' } = {},
+): Promise<string> {
+  if (!policy.activeScanningEnabled) {
+    throw new ApiError(
+      409,
+      'conflict',
+      'Active scanning is disabled on this server. Perimeter scans are not available.',
+    );
+  }
+  const profile = await getProfile(db, PROFILE_OF[input.mode], { includePerimeter: true });
+  if (!profile.config.active) {
+    throw new ApiError(409, 'conflict', 'The perimeter scan profile is misconfigured.');
+  }
+  const trigger = opts.trigger ?? (actor ? 'manual' : 'schedule');
+  try {
+    return await db.transaction(async (tx) => {
+      const t = tx as unknown as Database;
+      const [target] = await tx
+        .select()
+        .from(perimeterTargets)
+        .where(eq(perimeterTargets.id, targetId))
+        .for('update');
+      if (!target) throw new ApiError(404, 'not_found', 'The requested resource was not found.');
+      if (!target.enabled) {
+        throw new ApiError(409, 'conflict', 'The target is disabled; enable it to scan it.');
+      }
+      const cidr = canonicalCidr(target.cidr) ?? target.cidr;
+      const cover = await coveringNetwork(t, cidr, now);
+      if (!cover) {
+        throw new ApiError(
+          409,
+          'not_covered',
+          'The target is not inside an active approved network, so it cannot be scanned.',
+        );
+      }
+      const all = perimeterAddresses(cidr);
+      const wanted = opts.addresses
+        ? new Set(opts.addresses.map((a) => canonicalIp(a) ?? a))
+        : null;
+      // Defensive: targets are validated public at creation; never queue a prohibited address.
+      const addresses = all.filter(
+        (a) => (wanted === null || wanted.has(a)) && !isProhibitedAddress(a),
+      );
+      if (addresses.length === 0) {
+        throw new ApiError(409, 'conflict', 'There are no addresses to scan for this target.');
+      }
+      const networks = await activeNetworkCidrs(t, now);
+      const snapshot: PerimeterScopeSnapshot = {
+        version: 1,
+        kind: 'perimeter',
+        createdAt: now.toISOString(),
+        requestedBy: actor?.userId ?? null,
+        trigger,
+        perimeter: { targetId: target.id, groupId: target.groupId, cidr, label: target.label },
+        profile: { key: profile.key, version: profile.version, config: profile.config },
+        addresses,
+        approvedNetworks: networks,
+      };
+      const job = firstRow(
+        await tx
+          .insert(scanJobs)
+          .values({
+            jobType: 'perimeter',
+            profile: profile.key,
+            domainId: null,
+            perimeterTargetId: target.id,
+            requestedBy: actor?.userId ?? null,
+            priority:
+              trigger === 'schedule' ? PERIMETER_SCHEDULE_PRIORITY : PERIMETER_MANUAL_PRIORITY,
+            reason:
+              input.reason ?? (trigger === 'schedule' ? `Scheduled ${profile.key} scan` : null),
+            scopeSnapshot: snapshot,
+            createdAt: now,
+            scheduledAt: now,
+          })
+          .returning({ id: scanJobs.id }),
+      );
+      await tx.insert(scanJobTargets).values(
+        addresses.map((ip) => ({
+          scanJobId: job.id,
+          assetId: null,
+          targetHostname: ip,
+          targetIp: ip,
+        })),
+      );
+      await writeAudit(t, {
+        actorType: actor ? 'user' : 'system',
+        actorUserId: actor?.userId,
+        action: 'scan.requested',
+        resourceType: 'scan_job',
+        resourceId: job.id,
+        requestId: actor?.requestId,
+        metadata: {
+          perimeterTargetId: target.id,
+          cidr,
+          jobType: 'perimeter',
+          profile: profile.key,
+          mode: input.mode,
+          trigger,
+          addresses: addresses.length,
+          networkId: cover.id,
+          reason: input.reason ?? null,
+        },
+      });
+      return job.id;
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      throw new ApiError(
+        409,
+        'conflict',
+        `A ${profile.name} scan is already queued or running for this target.`,
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * Cron step `perimeter_jobs_scheduled`. For each enabled target an active approved network covers:
+ * a quick job unless one was created in the last 23 hours, and the full-sweep share of today's UTC
+ * weekday (addresses whose `fullSweepWeekday` is today) unless a full job was created in the last
+ * 23 hours. Every address therefore gets one full sweep per 7 days. Nothing runs with the kill
+ * switch off. At most `PERIMETER_SCHEDULE_BATCH` targets per run; each job is created (and
+ * re-checked under the target lock) by `createPerimeterScan`, so a duplicate becomes a skip.
+ */
+export async function schedulePerimeterScans(
+  db: Database,
+  now: Date,
+  policy: ScanPolicy,
+  logger?: Logger,
+): Promise<number> {
+  if (!policy.activeScanningEnabled) return 0;
+  const targets = await db
+    .select({ id: perimeterTargets.id, cidr: perimeterTargets.cidr })
+    .from(perimeterTargets)
+    .where(eq(perimeterTargets.enabled, true))
+    .orderBy(asc(perimeterTargets.createdAt), asc(perimeterTargets.id));
+  if (targets.length === 0) return 0;
+
+  const since = new Date(now.getTime() - PERIMETER_INTERVAL_HOURS * 3600 * 1000);
+  const recent = await db
+    .select({ targetId: scanJobs.perimeterTargetId, profile: scanJobs.profile })
+    .from(scanJobs)
+    .where(
+      and(
+        isNotNull(scanJobs.perimeterTargetId),
+        inArray(scanJobs.profile, Object.values(PROFILE_OF)),
+        or(
+          inArray(scanJobs.status, ['queued', 'claimed', 'running']),
+          gt(scanJobs.createdAt, since),
+        ),
+      ),
+    );
+  const busy = new Set(recent.map((r) => `${r.targetId}:${r.profile}`));
+  const weekday = now.getUTCDay();
+
+  type Work = { targetId: string; mode: PerimeterScanMode; addresses?: string[] };
+  const work: Work[] = [];
+  let considered = 0;
+  for (const target of targets) {
+    if (considered >= PERIMETER_SCHEDULE_BATCH) break;
+    const cidr = canonicalCidr(target.cidr) ?? target.cidr;
+    const items: Work[] = [];
+    if (!busy.has(`${target.id}:${PROFILE_OF.quick}`))
+      items.push({ targetId: target.id, mode: 'quick' });
+    if (!busy.has(`${target.id}:${PROFILE_OF.full}`)) {
+      const share = perimeterAddresses(cidr).filter((ip) => fullSweepWeekday(ip) === weekday);
+      if (share.length > 0) items.push({ targetId: target.id, mode: 'full', addresses: share });
+    }
+    if (items.length === 0) continue;
+    // Coverage is re-checked under the target lock; this pre-check keeps uncovered targets out of the batch.
+    if (!(await coveringNetwork(db, cidr, now))) continue;
+    considered += 1;
+    work.push(...items);
+  }
+
+  let created = 0;
+  for (const w of work) {
+    try {
+      await createPerimeterScan(db, w.targetId, { mode: w.mode }, null, now, policy, {
+        trigger: 'schedule',
+        ...(w.addresses ? { addresses: w.addresses } : {}),
+      });
+      created += 1;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+        logger?.info('perimeter_scan_skipped', {
+          targetId: w.targetId,
+          mode: w.mode,
+          code: err.code,
+        });
+      } else {
+        // Isolated: one target's failure never stops the rest.
+        logger?.error('perimeter_scan_schedule_failed', {
+          targetId: w.targetId,
+          mode: w.mode,
+          ...errorFields(err),
+        });
+      }
+    }
+  }
+  return created;
+}
 
 /**
  * Stops unfinished jobs of one perimeter target (target disabled, approval withdrawn). Must run in

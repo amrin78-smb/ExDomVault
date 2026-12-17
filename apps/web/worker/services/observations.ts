@@ -12,6 +12,8 @@ import {
   type ScanCheck,
   type DomainScopeSnapshot,
   isPerimeterSnapshot,
+  type PerimeterScopeSnapshot,
+  type ScanProfileConfig,
   type ScopeSnapshot,
   type TlsSnapshot,
 } from '@exdomainvault/shared';
@@ -31,7 +33,9 @@ const {
   dnsObservations,
   domains,
   httpObservations,
+  perimeterTargets,
   portObservations,
+  portSweepObservations,
   registrationObservations,
   scanJobs,
   tlsObservations,
@@ -51,6 +55,8 @@ export interface JobTargetRef {
   id: string;
   assetId: string | null;
   targetHostname: string;
+  /** Perimeter targets: the address (equals `targetHostname`). */
+  targetIp?: string | null;
 }
 
 export interface ObservationCounts {
@@ -64,6 +70,10 @@ export interface ObservationCounts {
   lookalike?: number;
   /** Milestone 15: network (RDAP ownership) observations stored. */
   network?: number;
+  /** Perimeter full-sweep summaries stored. */
+  portSweep?: number;
+  /** Domain-job port observations dropped because the address is a perimeter target. */
+  perimeterExcluded?: number;
 }
 
 export const EMPTY_OBSERVATION_COUNTS: ObservationCounts = Object.freeze({
@@ -117,12 +127,15 @@ function validate(
   targetsById: ReadonlyMap<string, JobTargetRef>,
   observations: readonly Observation[],
   now: Date,
+  /** Observations dropped before validation (perimeter-excluded port evidence). */
+  skip: ReadonlySet<number> = new Set(),
 ): void {
   const snapshotDomainFqdn = snapshot.domain.fqdn;
   const config = snapshot.profile.config;
   const latest = now.getTime() + OBSERVATION_MAX_FUTURE_MS;
   const earliest = now.getTime() - OBSERVATION_MAX_AGE_MS;
   observations.forEach((o, i) => {
+    if (skip.has(i)) return;
     const target = targetsById.get(o.targetId);
     if (!target) throw invalid(i, 'targetId', 'The target is not part of this job.');
     const observedAt = Date.parse(o.observedAt);
@@ -206,6 +219,150 @@ function validate(
 }
 
 /**
+ * Strict IP-literal URL for perimeter probes: `http(s)://<ipv4>[:port][/path]` or
+ * `http(s)://[<ipv6>][:port][/path]`, the address in canonical text form (alternative encodings
+ * such as `008.8.8.8` or uppercase hex are refused, not normalised). Returns the canonical address
+ * and the effective port.
+ */
+const IP_URL_RE =
+  /^(https?):\/\/(?:([0-9.]{7,15})|\[([0-9a-f:.]{2,45})\])(?::([1-9][0-9]{0,4}))?(\/[\x21-\x7e]*)?$/;
+
+export function parsePerimeterUrl(
+  url: string,
+): { scheme: 'http' | 'https'; ip: string; port: number } | null {
+  const m = IP_URL_RE.exec(url);
+  if (!m) return null;
+  const v4 = m[2];
+  const v6 = m[3];
+  const host = (v4 ?? v6) as string;
+  const canonical = canonicalIp(host);
+  // Canonical text only, and the right bracket form for the address family.
+  if (canonical === null || canonical !== host || (v4 !== undefined) === host.includes(':')) {
+    return null;
+  }
+  const scheme = m[1] as 'http' | 'https';
+  const port = m[4] ? Number(m[4]) : scheme === 'https' ? 443 : 80;
+  if (port > 65535) return null;
+  return { scheme, ip: canonical, port };
+}
+
+/** Whether a perimeter profile may report on `port` (its port list or its sweep range). */
+function perimeterPortAllowed(config: ScanProfileConfig, port: number): boolean {
+  if (config.tcpPorts.includes(port)) return true;
+  return (
+    config.portSweep !== undefined && port >= config.portSweep.from && port <= config.portSweep.to
+  );
+}
+
+const PERIMETER_PORT_CHECKS: readonly ScanCheck[] = ['tcp_ports', 'service_identification'];
+
+/**
+ * Perimeter job validation (pure; throws a 400 naming the first offending observation, like the
+ * domain path). Only `port`, `port_sweep`, `tls` and `http` evidence is accepted, and only about
+ * the observation's own target address: that address must be one of the snapshot's addresses,
+ * inside the target range, public, and inside the job's effective approved networks. `tls.hostname`
+ * must be the address (no SNI); `http` URLs must be IP literals of the address. Ports must be in
+ * the profile's list or sweep range.
+ */
+function validatePerimeter(
+  snapshot: PerimeterScopeSnapshot,
+  networks: readonly string[],
+  targetsById: ReadonlyMap<string, JobTargetRef>,
+  observations: readonly Observation[],
+  now: Date,
+): void {
+  const config = snapshot.profile.config;
+  const addresses = new Set(snapshot.addresses.map((a) => canonicalIp(a) ?? a));
+  const latest = now.getTime() + OBSERVATION_MAX_FUTURE_MS;
+  const earliest = now.getTime() - OBSERVATION_MAX_AGE_MS;
+  observations.forEach((o, i) => {
+    const target = targetsById.get(o.targetId);
+    if (!target) throw invalid(i, 'targetId', 'The target is not part of this job.');
+    const observedAt = Date.parse(o.observedAt);
+    if (!(observedAt <= latest && observedAt >= earliest)) {
+      throw invalid(i, 'observedAt', 'The observation time is outside the accepted window.');
+    }
+    if (o.kind !== 'port' && o.kind !== 'port_sweep' && o.kind !== 'tls' && o.kind !== 'http') {
+      throw invalid(i, 'kind', 'This observation kind is not accepted for perimeter jobs.');
+    }
+    const producing =
+      o.kind === 'port' || o.kind === 'port_sweep' ? PERIMETER_PORT_CHECKS : ['perimeter_web'];
+    if (!config.active || !producing.some((c) => config.checks.includes(c as ScanCheck))) {
+      throw invalid(i, 'kind', "This job's scan profile does not include this check.");
+    }
+    const targetIp = canonicalIp(target.targetIp ?? target.targetHostname);
+    if (
+      targetIp === null ||
+      !addresses.has(targetIp) ||
+      !cidrContains(snapshot.perimeter.cidr, targetIp) ||
+      isProhibitedAddress(targetIp)
+    ) {
+      throw invalid(i, 'targetId', 'The target is not an address of this perimeter job.');
+    }
+    if (isProhibitedAddress(o.ipAddress)) {
+      throw invalid(i, 'ipAddress', 'The address is not a public unicast address.');
+    }
+    if (canonicalIp(o.ipAddress) !== targetIp) {
+      throw invalid(i, 'ipAddress', "The address is not this observation's target.");
+    }
+    if (!networks.some((n) => cidrContains(n, targetIp))) {
+      throw invalid(i, 'ipAddress', "The address is outside this job's approved networks.");
+    }
+    if (o.kind === 'port_sweep') {
+      const sweep = config.portSweep;
+      if (!sweep || o.portFrom > o.portTo || o.portFrom < sweep.from || o.portTo > sweep.to) {
+        throw invalid(i, 'portFrom', "The sweep range is not in this job's scan profile.");
+      }
+      return;
+    }
+    if (o.kind === 'http') {
+      const url = parsePerimeterUrl(o.url);
+      if (!url) throw invalid(i, 'url', 'The URL is not a plain http(s) URL of an IP address.');
+      if (url.ip !== targetIp) {
+        throw invalid(i, 'url', "The URL's host is not this observation's target.");
+      }
+      if (!perimeterPortAllowed(config, url.port)) {
+        throw invalid(i, 'url', "The port is not in this job's scan profile.");
+      }
+      if (o.finalUrl !== null && !LOOSE_URL_RE.test(o.finalUrl)) {
+        throw invalid(i, 'finalUrl', 'The final URL is not an http(s) URL.');
+      }
+      return;
+    }
+    if (o.kind === 'tls' && canonicalIp(o.hostname) !== targetIp) {
+      throw invalid(i, 'hostname', "The hostname is not this observation's target.");
+    }
+    if (!perimeterPortAllowed(config, o.port)) {
+      throw invalid(i, 'port', "The port is not in this job's scan profile.");
+    }
+  });
+}
+
+/**
+ * Domain jobs skip port checks on perimeter targets (the perimeter jobs own that evidence): port
+ * observations for an address inside the snapshot's `perimeterExcluded` or inside a currently
+ * enabled perimeter target are dropped (not stored, not an error), so a target created after the
+ * job never gets duplicate domain port evidence.
+ */
+async function perimeterExcludedIndexes(
+  tx: Database,
+  snapshot: DomainScopeSnapshot,
+  observations: readonly Observation[],
+): Promise<Set<number>> {
+  const dropped = new Set<number>();
+  if (!observations.some((o) => o.kind === 'port')) return dropped;
+  const current = await tx
+    .select({ cidr: perimeterTargets.cidr })
+    .from(perimeterTargets)
+    .where(eq(perimeterTargets.enabled, true));
+  const excluded = [...snapshot.perimeterExcluded, ...current.map((r) => r.cidr)];
+  observations.forEach((o, i) => {
+    if (o.kind === 'port' && excluded.some((c) => cidrContains(c, o.ipAddress))) dropped.add(i);
+  });
+  return dropped;
+}
+
+/**
  * Validates and stores observations for a newly accepted result submission. Must run inside the
  * submission's transaction, after its `scan_job_results` row was inserted (duplicates store nothing).
  */
@@ -219,20 +376,26 @@ export async function ingestObservations(
   now: Date,
 ): Promise<ObservationCounts> {
   if (observations.length === 0) return EMPTY_OBSERVATION_COUNTS;
-  // Perimeter ingestion is a later task; a perimeter snapshot must never reach the domain paths.
-  if (isPerimeterSnapshot(scope)) {
-    throw new ApiError(500, 'internal_error', 'Perimeter results are not supported yet.');
-  }
-  const snapshot = scope;
+  const perimeter = isPerimeterSnapshot(scope) ? scope : null;
+  const snapshot = perimeter ? null : (scope as DomainScopeSnapshot);
   // Network-tier observations are checked against the networks the job may still probe right now.
-  const needsNetworks = observations.some(
-    (o) => o.kind === 'port' || (o.kind === 'tls' && o.check === 'tls_configuration'),
-  );
+  const needsNetworks =
+    perimeter !== null ||
+    observations.some(
+      (o) => o.kind === 'port' || (o.kind === 'tls' && o.check === 'tls_configuration'),
+    );
   const networks =
-    needsNetworks && snapshot.approvedNetworks.length > 0
-      ? intersectNetworks(snapshot.approvedNetworks, await activeNetworkCidrs(tx, now))
+    needsNetworks && scope.approvedNetworks.length > 0
+      ? intersectNetworks(scope.approvedNetworks, await activeNetworkCidrs(tx, now))
       : [];
-  validate(job, snapshot, networks, targetsById, observations, now);
+  let dropped: ReadonlySet<number> = new Set();
+  if (perimeter) {
+    validatePerimeter(perimeter, networks, targetsById, observations, now);
+  } else {
+    const domainSnapshot = snapshot as DomainScopeSnapshot;
+    dropped = await perimeterExcludedIndexes(tx, domainSnapshot, observations);
+    validate(job, domainSnapshot, networks, targetsById, observations, now, dropped);
+  }
 
   const common = (o: Observation, index: number) => {
     const target = targetsById.get(o.targetId) as JobTargetRef;
@@ -323,7 +486,7 @@ export async function ingestObservations(
       : [],
   );
   const portRows = observations.flatMap((o, i) =>
-    o.kind === 'port'
+    o.kind === 'port' && !dropped.has(i)
       ? [
           {
             ...common(o, i),
@@ -333,6 +496,25 @@ export async function ingestObservations(
             protocol: o.protocol,
             state: o.state,
             service: o.service,
+          },
+        ]
+      : [],
+  );
+
+  const portSweepRows = observations.flatMap((o, i) =>
+    o.kind === 'port_sweep'
+      ? [
+          {
+            ...common(o, i),
+            checker: 'port_sweep',
+            ipAddress: ip(o.ipAddress),
+            protocol: o.protocol,
+            portFrom: o.portFrom,
+            portTo: o.portTo,
+            open: o.open,
+            closed: o.closed,
+            filtered: o.filtered,
+            synProxySuspected: o.synProxySuspected,
           },
         ]
       : [],
@@ -369,6 +551,22 @@ export async function ingestObservations(
     ).length;
   }
 
+  let portSweep = 0;
+  if (portSweepRows.length > 0) {
+    portSweep = (
+      await tx
+        .insert(portSweepObservations)
+        .values(portSweepRows)
+        .onConflictDoNothing({ target: portSweepObservations.resultId })
+        .returning({ id: portSweepObservations.id })
+    ).length;
+  }
+  if (perimeter) {
+    // Perimeter jobs carry only address evidence (validated above): no domain-side steps.
+    return { ...EMPTY_OBSERVATION_COUNTS, tls, http, port, portSweep };
+  }
+  const domainSnapshot = snapshot as DomainScopeSnapshot;
+
   let dns = 0;
   if (dnsRows.length > 0) {
     dns = (
@@ -385,7 +583,7 @@ export async function ingestObservations(
     discovery = await ingestDiscovery(
       tx,
       domainId,
-      snapshot.domain.fqdn,
+      domainSnapshot.domain.fqdn,
       observations.flatMap((o, i) =>
         o.kind === 'discovery' ? [{ o, row: { ...common(o, i), checker: 'discovery' } }] : [],
       ),
@@ -446,7 +644,17 @@ export async function ingestObservations(
       prior?.at ?? null,
     );
   }
-  return { discovery, dns, registration: reg, tls, http, port, lookalike, network };
+  return {
+    discovery,
+    dns,
+    registration: reg,
+    tls,
+    http,
+    port,
+    lookalike,
+    network,
+    ...(dropped.size > 0 ? { perimeterExcluded: dropped.size } : {}),
+  };
 }
 
 // --- Discovery and DNS → asset inventory ----------------------------------------------------------

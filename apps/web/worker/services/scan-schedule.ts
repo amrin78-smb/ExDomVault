@@ -27,6 +27,7 @@ import { activeNetworkCidrs } from './networks.ts';
 import {
   buildSnapshot,
   domainAuthorisedForActive,
+  enabledPerimeterCidrs,
   listProfiles,
   resolveTargets,
   type ScanPolicy,
@@ -289,7 +290,17 @@ async function scheduleOne(
     const targets = await resolveTargets(db2, domain, profile, null, now, approver);
     if (targets.length === 0) throw new SkipDomain('no_targets');
     const networks = await activeNetworkCidrs(db2, now);
-    const snapshot = buildSnapshot(domain, profile, targets, 'schedule', null, now, networks);
+    const excluded = await enabledPerimeterCidrs(db2);
+    const snapshot = buildSnapshot(
+      domain,
+      profile,
+      targets,
+      'schedule',
+      null,
+      now,
+      networks,
+      excluded,
+    );
     const [job] = await tx
       .insert(scanJobs)
       .values({
