@@ -1,5 +1,16 @@
 import { notifySessionExpired } from './session-expiry.ts';
 import {
+  perimeterGroupSchema,
+  perimeterTargetSchema,
+  perimeterTargetDetailSchema,
+  type CreateExpectedPortRequest,
+  type CreatePerimeterGroupRequest,
+  type CreatePerimeterTargetRequest,
+  type PerimeterGroup,
+  type PerimeterScanRequest,
+  type PerimeterTarget,
+  type PerimeterTargetDetail,
+  type UpdatePerimeterTargetRequest,
   discoveredNetworksResponseSchema,
   type DiscoveredNetworksResponse,
   discoverySettingsResponseSchema,
@@ -373,6 +384,8 @@ async function downloadCsv(
 const domainPath = (id: string) => `/api/v1/domains/${encodeURIComponent(id)}`;
 const findingPath = (id: string) => `/api/v1/findings/${encodeURIComponent(id)}`;
 const assetPath = (id: string) => `/api/v1/assets/${encodeURIComponent(id)}`;
+const perimeterTargetPath = (id: string) => `/api/v1/perimeter/targets/${encodeURIComponent(id)}`;
+const perimeterGroupPath = (id: string) => `/api/v1/perimeter/groups/${encodeURIComponent(id)}`;
 const userPath = (id: string) => `/api/v1/users/${encodeURIComponent(id)}`;
 
 export const api = {
@@ -492,6 +505,61 @@ export const api = {
         approvedNetworkSchema,
         { reason },
       ),
+  },
+
+  /** Perimeter IP scanning: groups, targets, expected-port markings and scan requests. */
+  perimeter: {
+    groups: {
+      list: (init?: RequestInit): Promise<{ items: PerimeterGroup[] }> =>
+        getJson(
+          '/api/v1/perimeter/groups',
+          z.object({ items: z.array(perimeterGroupSchema) }),
+          init,
+        ),
+      create: (body: CreatePerimeterGroupRequest): Promise<PerimeterGroup> =>
+        sendJson('POST', '/api/v1/perimeter/groups', perimeterGroupSchema, body),
+      update: (
+        id: string,
+        body: { name?: string; description?: string },
+      ): Promise<PerimeterGroup> =>
+        sendJson('PATCH', perimeterGroupPath(id), perimeterGroupSchema, body),
+      remove: async (id: string): Promise<void> => {
+        await getJson(perimeterGroupPath(id), z.null(), {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    },
+    targets: {
+      list: (init?: RequestInit): Promise<{ items: PerimeterTarget[] }> =>
+        getJson(
+          '/api/v1/perimeter/targets',
+          z.object({ items: z.array(perimeterTargetSchema) }),
+          init,
+        ),
+      get: (id: string, init?: RequestInit): Promise<PerimeterTargetDetail> =>
+        getJson(perimeterTargetPath(id), perimeterTargetDetailSchema, init),
+      create: (body: CreatePerimeterTargetRequest): Promise<PerimeterTarget> =>
+        sendJson('POST', '/api/v1/perimeter/targets', perimeterTargetSchema, body),
+      update: (id: string, body: UpdatePerimeterTargetRequest): Promise<PerimeterTarget> =>
+        sendJson('PATCH', perimeterTargetPath(id), perimeterTargetSchema, body),
+    },
+    expectedPorts: {
+      add: async (id: string, body: CreateExpectedPortRequest): Promise<void> => {
+        await sendJson('POST', `${perimeterTargetPath(id)}/expected-ports`, z.unknown(), body);
+      },
+      revoke: async (id: string, reason: string): Promise<void> => {
+        await sendJson(
+          'POST',
+          `/api/v1/perimeter/expected-ports/${encodeURIComponent(id)}/revoke`,
+          z.null(),
+          { reason },
+        );
+      },
+    },
+    /** Queues a quick or full scan of one target; 409 `not_covered` when no approved network covers it. */
+    scan: (id: string, body: PerimeterScanRequest): Promise<{ id: string }> =>
+      sendJson('POST', `${perimeterTargetPath(id)}/scans`, z.object({ id: z.uuid() }), body),
   },
 
   scanProfiles: (init?: RequestInit): Promise<ScanProfileListResponse> =>

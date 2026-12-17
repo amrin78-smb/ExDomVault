@@ -11,6 +11,7 @@ import { useEffect, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { DonutChart } from '../../components/charts/DonutChart.tsx';
 import { CriticalityLabel } from '../../components/domains/DomainBadges.tsx';
+import { SubjectLink } from '../../components/findings/SubjectLink.tsx';
 import { periodLabel } from '../../components/reports/period.ts';
 import { Button } from '../../components/ui/Button.tsx';
 import { Card } from '../../components/ui/Card.tsx';
@@ -327,7 +328,13 @@ function ReportBody({ report: r }: { report: MonthlyReport }) {
                       </Link>
                       <div className="font-mono text-xs text-fg-subtle">{x.ruleId}</div>
                     </td>
-                    <td className={`${td} font-mono text-xs`}>{x.hostname}</td>
+                    <td className={`${td} text-xs`}>
+                      <SubjectLink
+                        subject={x}
+                        hostname={x.hostname}
+                        className="font-mono text-sky-800 hover:underline print:text-fg"
+                      />
+                    </td>
                     <td className={tdNum}>{x.riskScore}</td>
                     <td className="whitespace-nowrap py-1.5">
                       {x.dueAt ? formatDate(x.dueAt) : 'No SLA'}
@@ -399,6 +406,56 @@ function ReportBody({ report: r }: { report: MonthlyReport }) {
           </div>
         )}
       </Section>
+
+      {r.topPerimeterTargets.length > 0 && (
+        <Section title="Perimeter targets with the most risk">
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead>
+                <tr className="border-b border-line">
+                  <th scope="col" className={th}>
+                    Target
+                  </th>
+                  <th scope="col" className={th}>
+                    Criticality
+                  </th>
+                  <th scope="col" className={th}>
+                    Highest
+                  </th>
+                  <th scope="col" className={thNum}>
+                    Open
+                  </th>
+                  <th scope="col" className={`${thNum} pr-0`}>
+                    Risk total
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-soft">
+                {r.topPerimeterTargets.map((t) => (
+                  <tr key={t.target.targetId} className="break-inside-avoid">
+                    <td className={td}>
+                      <Link
+                        to={`/perimeter/targets/${t.target.targetId}`}
+                        className="font-mono text-sky-800 hover:underline print:text-fg"
+                      >
+                        {t.target.label}
+                      </Link>
+                    </td>
+                    <td className={td}>
+                      <CriticalityLabel criticality={t.criticality} />
+                    </td>
+                    <td className={td}>
+                      <SeverityBadge severity={t.highestSeverity} />
+                    </td>
+                    <td className={tdNum}>{t.openFindings}</td>
+                    <td className={`${tdNum} pr-0`}>{t.riskTotal}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+      )}
 
       <Section title="Exposure watch">
         <dl className="grid gap-4 text-sm sm:grid-cols-3">

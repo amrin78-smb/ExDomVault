@@ -11,6 +11,7 @@ import {
   History,
   LayoutDashboard,
   Package,
+  Router,
   Radar,
   ScanSearch,
   Server,
@@ -62,6 +63,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: DoorOpen,
     description: 'Ports observed on approved networks, with services and exposure policy.',
     milestone: 'Milestone 13',
+  },
+  {
+    path: '/perimeter',
+    label: 'Perimeter',
+    icon: Router,
+    description: 'IP addresses and ranges swept for open ports on approved networks.',
+    milestone: 'Perimeter scanning',
   },
   {
     path: '/certificates',

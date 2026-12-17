@@ -92,6 +92,26 @@ describe('Findings list', () => {
     expect(await screen.findByRole('link', { name: 'Other' })).toBeInTheDocument();
   });
 
+  it('shows a removable chip for a perimeter target filter', async () => {
+    const TARGET = '7d1f3a52-8c4e-4b6a-9d20-5e6f7a8b9c0d';
+    const f = finding({
+      title: 'RDP exposed',
+      domain: null,
+      perimeter: { targetId: TARGET, label: 'Edge firewall', groupName: 'HQ' },
+      hostname: '8.8.8.8',
+    });
+    stubApi('viewer', {
+      [`GET /api/v1/findings?perimeterTargetId=${TARGET}`]: ok(page([f])),
+      'GET /api/v1/findings': ok(page([f, finding({ id: crypto.randomUUID(), title: 'Other' })])),
+    });
+    renderAt(`/findings?perimeterTargetId=${TARGET}`);
+    expect(await screen.findByText('Perimeter: Edge firewall')).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Clear filter Perimeter: Edge firewall' }),
+    );
+    expect(await screen.findByRole('link', { name: 'Other' })).toBeInTheDocument();
+  });
+
   it('shows the perimeter target on the finding detail page', async () => {
     const TARGET = '7d1f3a52-8c4e-4b6a-9d20-5e6f7a8b9c0d';
     stubApi('viewer', {

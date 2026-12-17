@@ -167,6 +167,21 @@ describe('Scans', () => {
     expect(screen.queryByRole('button', { name: 'Cancel scan' })).not.toBeInTheDocument();
   });
 
+  it('shows the sweep range of a full sweep in the scope card', async () => {
+    const d = detail(job());
+    d.scopeSnapshot.profile.config = {
+      ...d.scopeSnapshot.profile.config,
+      active: true,
+      checks: ['tcp_ports' as const],
+      portSweep: { from: 1, to: 65535 },
+    };
+    stubApi('viewer', { [`GET /api/v1/scans/${JOB_ID}`]: ok(d) });
+    window.localStorage.setItem('exdv.card.scan.scope', '1');
+    renderAt(`/scans/${JOB_ID}`);
+    expect(await screen.findByText('Ports 1–65535 (full sweep)')).toBeInTheDocument();
+    window.localStorage.removeItem('exdv.card.scan.scope');
+  });
+
   it('hides cancel from viewers', async () => {
     stubApi('viewer', { [`GET /api/v1/scans/${JOB_ID}`]: ok(detail(job())) });
     renderAt(`/scans/${JOB_ID}`);

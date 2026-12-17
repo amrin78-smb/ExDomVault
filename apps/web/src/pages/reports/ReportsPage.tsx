@@ -283,6 +283,16 @@ function ReportBody({ data, canDomains }: { data: Summary; canDomains: boolean }
           >
             <TopDomains rows={data.topDomains} />
           </Card>
+          {data.topPerimeterTargets.length > 0 && (
+            <Card
+              title="Top perimeter targets by risk"
+              collapsible="reports.topPerimeter"
+              defaultOpen={false}
+              summary={plural(data.topPerimeterTargets.length, 'target')}
+            >
+              <TopPerimeterTargets rows={data.topPerimeterTargets} />
+            </Card>
+          )}
           <Card
             title="Open findings by business owner"
             collapsible="reports.owners"
@@ -415,6 +425,41 @@ function TopDomains({ rows }: { rows: Summary['topDomains'] }) {
   );
 }
 
+function TopPerimeterTargets({ rows }: { rows: Summary['topPerimeterTargets'] }) {
+  return (
+    <Table headers={['Target', 'Criticality', 'Highest', 'Open#', 'Risk total#']}>
+      {rows.map((r) => (
+        <tr key={r.target.targetId}>
+          <td className={cell}>
+            <Link
+              to={`/perimeter/targets/${r.target.targetId}`}
+              className="font-mono text-sky-800 hover:underline"
+            >
+              {r.target.label}
+            </Link>
+          </td>
+          <td className={cell}>
+            <CriticalityLabel criticality={r.criticality} />
+          </td>
+          <td className={cell}>
+            <SeverityBadge severity={r.highestSeverity} />
+          </td>
+          <td className={num}>
+            <Link
+              to={`/findings?perimeterTargetId=${r.target.targetId}`}
+              className="text-sky-800 hover:underline"
+              aria-label={`${r.openFindings} open findings on ${r.target.label}`}
+            >
+              {r.openFindings}
+            </Link>
+          </td>
+          <td className="py-2 text-right tabular-nums">{r.riskTotal}</td>
+        </tr>
+      ))}
+    </Table>
+  );
+}
+
 function ByOwner({ rows }: { rows: Summary['byBusinessOwner'] }) {
   if (rows.length === 0) {
     return <EmptyState title="No domains yet" />;
@@ -518,7 +563,7 @@ function AcceptedRisksDue({
     );
   }
   return (
-    <Table headers={['Finding', 'Domain', 'Review by', 'Days left#']}>
+    <Table headers={['Finding', 'Subject', 'Review by', 'Days left#']}>
       {rows.map((r) => (
         <tr key={r.findingId}>
           <td className={cell}>

@@ -16,6 +16,7 @@ const IMPLEMENTED = new Set([
   '/lookalikes',
   '/changes',
   '/ports',
+  '/perimeter',
   '/certificates',
   '/software',
   '/vulnerabilities',
@@ -105,6 +106,20 @@ export const routes: RouteObject[] = [
         path: 'changes',
         lazy: () =>
           import('./pages/changes/ChangesPage.tsx').then((m) => ({ Component: m.ChangesPage })),
+      },
+      {
+        path: 'perimeter',
+        lazy: () =>
+          import('./pages/perimeter/PerimeterPage.tsx').then((m) => ({
+            Component: m.PerimeterPage,
+          })),
+      },
+      {
+        path: 'perimeter/targets/:id',
+        lazy: () =>
+          import('./pages/perimeter/PerimeterTargetPage.tsx').then((m) => ({
+            Component: m.PerimeterTargetPage,
+          })),
       },
       {
         path: 'ports',

@@ -68,6 +68,39 @@ describe('Reports page', () => {
     expect(within(risks).getByText('Overdue by 2 days')).toBeInTheDocument();
   });
 
+  it('lists top perimeter targets linking to the target page, hidden when empty', async () => {
+    const TARGET = '7d1f3a52-8c4e-4b6a-9d20-5e6f7a8b9c0d';
+    stubApi('admin', {
+      [REPORT_PATHS.summary]: ok(
+        reportSummary({
+          topPerimeterTargets: [
+            {
+              target: { targetId: TARGET, label: 'Edge firewall' },
+              criticality: 'high',
+              openFindings: 2,
+              riskTotal: 120,
+              highestSeverity: 'high',
+            },
+          ],
+        }),
+      ),
+    });
+    renderAt('/reports');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand all' }));
+    expect(await screen.findByRole('link', { name: 'Edge firewall' })).toHaveAttribute(
+      'href',
+      `/perimeter/targets/${TARGET}`,
+    );
+    expect(screen.getByText('Subject')).toBeInTheDocument();
+  });
+
+  it('hides the perimeter card when there are no perimeter targets', async () => {
+    stubApi('admin', { [REPORT_PATHS.summary]: ok(reportSummary()) });
+    renderAt('/reports');
+    await screen.findByText('Top domains by risk');
+    expect(screen.queryByText('Top perimeter targets by risk')).not.toBeInTheDocument();
+  });
+
   it('shows honest empty states', async () => {
     stubApi('admin', {
       [REPORT_PATHS.summary]: ok(

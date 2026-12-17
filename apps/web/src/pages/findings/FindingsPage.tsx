@@ -96,6 +96,12 @@ export function FindingsPage() {
       ? (state.data.items.find((f) => f.domain?.id === domainId)?.domain?.fqdn ?? 'selected domain')
       : 'selected domain';
 
+  const perimeterTargetId = params.get('perimeterTargetId');
+  const perimeterLabel =
+    (state.status === 'success'
+      ? state.data.items.find((f) => f.perimeter?.targetId === perimeterTargetId)?.perimeter?.label
+      : undefined) ?? 'Perimeter target';
+
   return (
     <>
       <PageHeader
@@ -230,12 +236,18 @@ export function FindingsPage() {
           </label>
         </div>
 
-        {(domainId ?? params.get('ruleId') ?? params.get('subject')) && (
+        {(domainId ?? perimeterTargetId ?? params.get('ruleId') ?? params.get('subject')) && (
           <div className="mb-4 flex flex-wrap gap-2">
             {domainId && (
               <FilterChip
                 label={`Domain: ${domainLabel}`}
                 onClear={() => setParam('domainId', '')}
+              />
+            )}
+            {perimeterTargetId && (
+              <FilterChip
+                label={`Perimeter: ${perimeterLabel}`}
+                onClear={() => setParam('perimeterTargetId', '')}
               />
             )}
             {params.get('subject') && (

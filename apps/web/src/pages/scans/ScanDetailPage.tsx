@@ -203,6 +203,14 @@ export function ScanDetailPage() {
               {scopeSnapshot.profile.version}) · {config.active ? 'active' : 'passive'}
             </Field>
             <Field label="Checks">{config.checks.join(', ')}</Field>
+            {config.portSweep && (
+              <Field label="Port sweep">
+                Ports {config.portSweep.from}–{config.portSweep.to}
+                {config.portSweep.from === 1 && config.portSweep.to === 65535
+                  ? ' (full sweep)'
+                  : ' (range sweep)'}
+              </Field>
+            )}
             {config.tcpPorts.length > 0 && (
               <Field label="TCP ports">
                 <span className="font-mono text-xs">{config.tcpPorts.join(', ')}</span>

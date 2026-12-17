@@ -288,6 +288,36 @@ describe('Monthly report page', () => {
     expect(print).toHaveBeenCalledTimes(1);
   });
 
+  it('lists perimeter targets with the most risk and links perimeter findings', async () => {
+    const TARGET = '7d1f3a52-8c4e-4b6a-9d20-5e6f7a8b9c0d';
+    const r = {
+      ...report,
+      topFindings: [
+        {
+          ...report.topFindings[0]!,
+          domain: null,
+          perimeter: { targetId: TARGET, label: 'Edge firewall', groupName: 'HQ' },
+          hostname: '8.8.8.8',
+        },
+      ],
+      topPerimeterTargets: [
+        {
+          target: { targetId: TARGET, label: 'Edge firewall' },
+          criticality: 'high' as const,
+          openFindings: 1,
+          riskTotal: 80,
+          highestSeverity: 'high' as const,
+        },
+      ],
+    };
+    stubApi('viewer', { 'GET /api/v1/reports/monthly/2026-09': ok({ report: r }) });
+    renderAt('/reports/monthly/2026-09');
+    await screen.findByRole('heading', { name: 'Perimeter targets with the most risk' });
+    const links = screen.getAllByRole('link', { name: /Edge firewall|8\.8\.8\.8/ });
+    expect(links.length).toBeGreaterThanOrEqual(2);
+    for (const l of links) expect(l).toHaveAttribute('href', `/perimeter/targets/${TARGET}`);
+  });
+
   it('prints in the light theme and restores the dark one', async () => {
     stubApi('viewer', { 'GET /api/v1/reports/monthly/2026-09': ok({ report }) });
     document.documentElement.classList.add('dark');
