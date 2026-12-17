@@ -375,7 +375,8 @@ Needs the owner's approval for each step. Order matters:
    job's duration and, on the target page, that the sweep is not "Timed out / partial"
    (`hostTimedOut`). Sweeps run with `--max-parallelism` equal to `--max-rate` (100, Controller
    Ruling 17); if the sweep still hits the 2400 s host timeout, the address is never swept
-   completely and the target needs fewer addresses per weekday or a longer `targetSeconds`.
+   completely: raise the full-sweep `targetSeconds` (fewer addresses per weekday does not help, each
+   address is swept on its own host timeout).
 
 **Rolling back the API** to a version before perimeter scanning: the old API's `scanJobSchema` has no
 `jobType: 'perimeter'`, so job lists and the worker endpoints fail on perimeter jobs. Before rolling

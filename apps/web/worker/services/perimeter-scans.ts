@@ -272,13 +272,21 @@ export async function schedulePerimeterScans(
     if (items.length === 0 && fullBusy) continue;
     if (!(await coveringNetwork(db, cidr, now))) continue;
     if (!fullBusy) {
-      const overdue = await overdueAddresses(db, target, all, now);
       const today = new Set(share);
-      const addresses = all.filter((ip) => today.has(ip) || overdue.has(ip));
-      if (overdue.size > 0) {
+      // Overdue addresses outside today's share, oldest first; capped to one weekday share per job
+      // (Ruling 21) so healthy shares are not delayed and a never-completing address is not
+      // re-queued back to back.
+      const overdue = (await overdueAddresses(db, target, all, now)).filter((ip) => !today.has(ip));
+      const cap = Math.max(1, Math.ceil(all.length / 7));
+      const carried = new Set(overdue.slice(0, cap));
+      const addresses = all.filter((ip) => today.has(ip) || carried.has(ip));
+      if (overdue.length > 0) {
         logger?.info('perimeter_full_share_carried_forward', {
           targetId: target.id,
-          addresses: [...overdue].filter((ip) => !today.has(ip)).length,
+          addresses: carried.size,
+          carried: carried.size,
+          deferred: overdue.length - carried.size,
+          cap,
         });
       }
       if (addresses.length > 0) items.push({ targetId: target.id, mode: 'full', addresses });
@@ -317,33 +325,41 @@ export async function schedulePerimeterScans(
 }
 
 /**
- * Addresses of a target that missed their weekly sweep (Ruling 19): the latest successful
- * `port_sweep` is older than {@link PERIMETER_CARRY_FORWARD_DAYS} days, or there is none and the
- * target itself is older than that. (Addresses in an active full job never get here: an active
- * full job makes the target's full share busy.)
+ * Addresses of a target that missed their weekly sweep (Ruling 19, 21), oldest first: the latest
+ * sweep ATTEMPT (`port_sweep` with result `success` or `partial`) is older than
+ * {@link PERIMETER_CARRY_FORWARD_DAYS} days, or there is none and the target itself is older than
+ * that. Never-swept addresses come first, then the oldest attempt; ties keep address order.
+ * (Addresses in an active full job never get here: an active full job makes the target's full
+ * share busy.)
  */
 async function overdueAddresses(
   db: Database,
   target: { id: string; createdAt: Date },
   all: readonly string[],
   now: Date,
-): Promise<Set<string>> {
+): Promise<string[]> {
   const cutoff = new Date(now.getTime() - PERIMETER_CARRY_FORWARD_DAYS * 86_400_000);
   const sw = portSweepObservations;
   const rows = await db
     .select({ ip: sw.ipAddress, last: max(sw.observedAt) })
     .from(sw)
     .innerJoin(scanJobs, eq(scanJobs.id, sw.scanJobId))
-    .where(and(eq(scanJobs.perimeterTargetId, target.id), eq(sw.resultStatus, 'success')))
+    .where(
+      and(
+        eq(scanJobs.perimeterTargetId, target.id),
+        inArray(sw.resultStatus, ['success', 'partial']),
+      ),
+    )
     .groupBy(sw.ipAddress);
   const last = new Map(rows.map((r) => [canonicalIp(r.ip) ?? r.ip, r.last]));
   const targetOld = target.createdAt < cutoff;
-  const out = new Set<string>();
+  const out: { ip: string; at: number }[] = [];
   for (const ip of all) {
     const seen = last.get(ip);
-    if (seen ? seen < cutoff : targetOld) out.add(ip);
+    if (seen ? seen < cutoff : targetOld) out.push({ ip, at: seen ? seen.getTime() : -1 });
   }
-  return out;
+  // Array.prototype.sort is stable, so equal ages keep address order.
+  return out.sort((a, b) => a.at - b.at).map((o) => o.ip);
 }
 
 /**

@@ -484,7 +484,10 @@ describe('schedulePerimeterScans', () => {
 
   describe('carry-forward of missed weekday shares (Ruling 19)', () => {
     const DAY = 86_400_000;
-    async function pastSweeps(targetId: string, sweeps: [ip: string, daysAgo: number][]) {
+    async function pastSweeps(
+      targetId: string,
+      sweeps: [ip: string, daysAgo: number, status?: 'success' | 'partial'][],
+    ) {
       const [job] = await t.db
         .insert(schema.scanJobs)
         .values({
@@ -498,14 +501,14 @@ describe('schedulePerimeterScans', () => {
         })
         .returning();
       let n = 0;
-      for (const [ip, daysAgo] of sweeps) {
+      for (const [ip, daysAgo, status] of sweeps) {
         await t.db.insert(schema.portSweepObservations).values({
           resultId: `carry-${n++}`,
           scanJobId: job!.id,
           observedAt: new Date(clock.getTime() - daysAgo * DAY),
           checker: 'port_sweep',
           checkerVersion: '0.3.0',
-          resultStatus: 'success',
+          resultStatus: status ?? 'success',
           ipAddress: ip,
           portFrom: 1,
           portTo: 65535,
@@ -546,6 +549,83 @@ describe('schedulePerimeterScans', () => {
       ]);
       expect(await schedulePerimeterScans(t.db, clock, POLICY_ON)).toBe(2);
       expect(new Set(await fullAddresses())).toEqual(new Set([...today, stale!, never!]));
+    });
+
+    const oldTarget = async (cidr: string) => {
+      const id = await makeTarget(cidr);
+      await t.db
+        .update(schema.perimeterTargets)
+        .set({ createdAt: new Date(clock.getTime() - 20 * DAY) })
+        .where(eq(schema.perimeterTargets.id, id));
+      const all = perimeterAddresses(cidr);
+      const isToday = (a: string) => fullSweepWeekday(a) === clock.getUTCDay();
+      return { id, all, today: all.filter(isToday), others: all.filter((a) => !isToday(a)) };
+    };
+
+    it('an address with a recent partial sweep (latest attempt) is not carried forward (Ruling 21)', async () => {
+      await approve();
+      const { id, today, others } = await oldTarget('8.8.8.0/29');
+      const [timedOut, ...rest] = others;
+      await pastSweeps(id, [
+        [timedOut!, 3, 'partial'],
+        ...rest.map((ip): [string, number] => [ip, 3]),
+        ...today.map((ip): [string, number] => [ip, 7]),
+      ]);
+      await schedulePerimeterScans(t.db, clock, POLICY_ON);
+      expect(new Set(await fullAddresses())).toEqual(new Set(today));
+    });
+
+    it('an old partial attempt is overdue and carried', async () => {
+      await approve();
+      const { id, today, others } = await oldTarget('8.8.8.0/29');
+      const [stale, ...rest] = others;
+      await pastSweeps(id, [
+        [stale!, 9, 'partial'],
+        ...rest.map((ip): [string, number] => [ip, 3]),
+        ...today.map((ip): [string, number] => [ip, 7]),
+      ]);
+      await schedulePerimeterScans(t.db, clock, POLICY_ON);
+      expect(new Set(await fullAddresses())).toEqual(new Set([...today, stale!]));
+    });
+
+    it.each(['8.8.8.0/28', '8.8.8.0/25'])(
+      'caps carried-forward addresses of an unswept old %s at ceil(n/7), in address order',
+      async (cidr) => {
+        await approve();
+        const { all, today, others } = await oldTarget(cidr);
+        const cap = Math.max(1, Math.ceil(all.length / 7));
+        expect(others.length).toBeGreaterThan(cap);
+        const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+        await schedulePerimeterScans(t.db, clock, POLICY_ON, logger as never);
+        const got = await fullAddresses();
+        expect(new Set(got)).toEqual(new Set([...today, ...others.slice(0, cap)]));
+        expect(logger.info).toHaveBeenCalledWith(
+          'perimeter_full_share_carried_forward',
+          expect.objectContaining({ carried: cap, deferred: others.length - cap }),
+        );
+      },
+    );
+
+    it('carries never-swept addresses first, then the oldest attempts', async () => {
+      await approve();
+      const { id, all, today, others } = await oldTarget('8.8.8.0/28');
+      const cap = Math.ceil(all.length / 7);
+      expect(cap).toBe(3);
+      const [never1, old15, old9, old12, ...rest] = others;
+      // never1 and the last "rest" address are never swept: they come first (address order).
+      const neverLast = rest.pop()!;
+      await pastSweeps(id, [
+        [old15!, 15],
+        [old9!, 9],
+        [old12!, 12],
+        ...rest.map((ip): [string, number] => [ip, 2]),
+        ...today.map((ip): [string, number] => [ip, 7]),
+      ]);
+      await schedulePerimeterScans(t.db, clock, POLICY_ON);
+      const expected = [never1!, neverLast]
+        .sort((a, b) => all.indexOf(a) - all.indexOf(b))
+        .concat(old15!);
+      expect(new Set(await fullAddresses())).toEqual(new Set([...today, ...expected]));
     });
 
     it('a young target carries nothing forward; a skipped share is logged', async () => {
