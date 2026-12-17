@@ -176,7 +176,8 @@ Built only by `port_checks.build_nmap_argv`; run by `run_nmap`:
  -oX, -, <ip>...]
 ```
 
-- `<R>` = clamp(round(`ratePerSecond` × 10), 1, 100); `<P>` = clamp(`concurrency` × 4, 1, 16);
+- `<R>` = clamp(round(`ratePerSecond` × 10), 1, 100); `<P>` = clamp(`concurrency` × 4, 1, 16), except
+  for a perimeter sweep run (range form), where `<P>` = `<R>` (Controller Ruling 17);
   `<T>` = max(5, min(`targetSeconds`, remaining target budget)). Seeded profiles: standard `R=10`,
   `P=8`; deep `R=5`, `P=4`.
 - `<ports>`: the profile's `tcpPorts`, validated integers 1–65535, at most 1024, sorted and unique;
@@ -226,7 +227,10 @@ without any domain. Worker code: `worker/app/perimeter.py` (`PerimeterPolicy`),
 - **Two stages per address.** Stage 1: the fixed template **without** `-sV` over the sweep range
   (`-p 1-65535`) or the quick profile's port list. Stage 2: `-sV --version-light` on the ports stage 1
   found open only (skipped when none). Full sweep rate: `ratePerSecond: 10` → `--max-rate 100`,
-  `concurrency: 1` → `--max-parallelism 4`, host timeout ≤ `targetSeconds` (2400 s). Quick:
+  and, for the sweep run (stage 1, `-p 1-65535`) only, `--max-parallelism` equal to `--max-rate`
+  (100; Controller Ruling 17 — a connect scan of a drop-all firewall waits for a timeout per probe,
+  so parallelism 4 would take hours per address; the 100 probes/s cap still holds). Stage 2 keeps
+  `concurrency: 1` → `--max-parallelism 4`. Host timeout ≤ `targetSeconds` (2400 s). Quick:
   `--max-rate 10`, `--max-parallelism 8`.
 - **SYN-proxy / tarpit guard.** More than 512 open ports in stage 1 (`SYN_PROXY_THRESHOLD`): stage 2 is
   skipped, no `port` observations are sent, only the `port_sweep` summary with

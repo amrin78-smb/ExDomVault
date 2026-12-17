@@ -153,15 +153,21 @@ def build_nmap_argv(
 ) -> list[str]:
     """The fixed Nmap template. ``addresses`` must be validated and of one IP version. ``ports`` is
     a list (rendered ``22,80,443``) or a ``(from, to)`` tuple (rendered ``from-to``, perimeter
-    full sweep); both are validated here."""
+    full sweep, whose ``--max-parallelism`` equals ``--max-rate``); both are validated here."""
     if not addresses or len({a.version for a in addresses}) != 1:
         raise ValueError("addresses must be non-empty and of one IP version")
     ips = [str(ipaddress.ip_address(a)) for a in addresses]  # canonical text, never starts '-'
+    rate = max_rate(rate_per_second)
     if isinstance(ports, tuple):
         start, end = validate_port_range(ports)
         port_list = f"{start}-{end}"
+        # Controller Ruling 17: a connect sweep of a drop-all firewall waits a timeout per probe,
+        # so a parallelism of 4 would take hours per address. For sweep runs only, parallelism
+        # equals the --max-rate cap (still at most 100 probes/s).
+        parallelism = rate
     else:
         port_list = ",".join(str(p) for p in validate_ports(ports))
+        parallelism = max_parallelism(concurrency)
     argv = [
         nmap_path,
         "-sT",
@@ -170,8 +176,8 @@ def build_nmap_argv(
         "--unprivileged",
         "--max-retries", "1",
         "--host-timeout", f"{int(host_timeout_seconds)}s",
-        "--max-rate", str(max_rate(rate_per_second)),
-        "--max-parallelism", str(max_parallelism(concurrency)),
+        "--max-rate", str(rate),
+        "--max-parallelism", str(parallelism),
         "-p", port_list,
     ]  # fmt: skip
     if service_identification:

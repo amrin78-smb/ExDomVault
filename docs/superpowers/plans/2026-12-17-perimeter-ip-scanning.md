@@ -14,7 +14,7 @@
 
 - Active scanning of an address only when it is inside an **active** (not revoked, not expired) `approved_networks` entry — checked at target creation, scheduling, claim, heartbeat (shrink) and ingestion.
 - Perimeter target size: IPv4 ≤ /24 (≥ 24 prefix), IPv6 exactly /128. Public unicast only (`prohibitedReason` must be null).
-- Full sweep: TCP connect, ports `1-65535`, `--max-rate 100` (profile `ratePerSecond: 10`), `--max-parallelism 4` (concurrency 1). Quick scan: `ratePerSecond: 1`, concurrency 2.
+- Full sweep: TCP connect, ports `1-65535`, `--max-rate 100` (profile `ratePerSecond: 10`), `--max-parallelism 4` (concurrency 1) — superseded for the sweep run by Controller Ruling 17: `--max-parallelism` = `--max-rate` (100). Quick scan: `ratePerSecond: 1`, concurrency 2.
 - Nmap argv only from the fixed template in `worker/app/port_checks.py`; the only additions are a range form `-p 1-65535` and the two-stage split. No new Nmap options, no NSE categories, `shell=False`.
 - No SNI and no hostnames in perimeter HTTP/TLS checks; never follow a redirect to a different host than the target IP.
 - Failed/incomplete/unreliable scans never resolve findings.

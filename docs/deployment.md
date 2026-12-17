@@ -370,6 +370,20 @@ Needs the owner's approval for each step. Order matters:
    firewall team before the first sweep (the full sweep sends up to 100 probes/s per address).
    Without this the IPS may block the scan; PERIM-002 then reports it.
 5. Add the ranges under Settings -> Approved networks, then create targets under Perimeter.
+6. **One manual full sweep first.** Before relying on the weekly schedule, run **Scan now -> Full
+   sweep** on one target with a single real perimeter IP (ideally a drop-all firewall) and check the
+   job's duration and, on the target page, that the sweep is not "Timed out / partial"
+   (`hostTimedOut`). Sweeps run with `--max-parallelism` equal to `--max-rate` (100, Controller
+   Ruling 17); if the sweep still hits the 2400 s host timeout, the address is never swept
+   completely and the target needs fewer addresses per weekday or a longer `targetSeconds`.
+
+**Rolling back the API** to a version before perimeter scanning: the old API's `scanJobSchema` has no
+`jobType: 'perimeter'`, so job lists and the worker endpoints fail on perimeter jobs. Before rolling
+back, disable every perimeter target (`PATCH /api/v1/perimeter/targets/:id` with
+`{"enabled": false}`; the UI has no disable button yet) and cancel queued or running
+perimeter jobs (Scans -> Cancel), or remove `perimeter_quick,perimeter_full` from the worker's
+`EXDV_PROFILES` and wait for running perimeter jobs to finish. Finished perimeter jobs stay in the
+job history and may still fail to render in the old version's Scans lists: prefer rolling forward.
 
 ### Registering the home worker
 

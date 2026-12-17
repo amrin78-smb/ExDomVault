@@ -479,12 +479,28 @@ def test_argv_range_form():
         "--max-retries", "1",
         "--host-timeout", "2400s",
         "--max-rate", "100",
-        "--max-parallelism", "4",
+        "--max-parallelism", "100",  # Ruling 17: sweep parallelism = --max-rate
         "-p", "1-65535",
         "-oX", "-",
         "198.51.100.7",
     ]  # fmt: skip
     assert "-sV" not in argv
+
+
+def test_sweep_parallelism_follows_the_rate_cap_and_lists_keep_concurrency():
+    # Controller Ruling 17: -sT against drop-all firewalls needs parallel probes to reach the
+    # owner-approved rate (--max-rate still caps probes/s); port-list runs are unchanged.
+    def flags(ports, rate):
+        argv = build_nmap_argv(
+            "/usr/bin/nmap", [V4], ports, service_identification=False,
+            rate_per_second=rate, concurrency=1, host_timeout_seconds=60,
+        )  # fmt: skip
+        return argv[argv.index("--max-rate") + 1], argv[argv.index("--max-parallelism") + 1]
+
+    assert flags((1, 65535), 10) == ("100", "100")
+    assert flags((1, 65535), 1) == ("10", "10")
+    assert flags((1, 65535), 50) == ("100", "100")  # never above the 100 probes/s cap
+    assert flags([22, 80], 10) == ("100", "4")
 
 
 @pytest.mark.parametrize(
