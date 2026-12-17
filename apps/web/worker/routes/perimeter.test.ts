@@ -9,7 +9,7 @@ import {
 } from '@exdomainvault/shared';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { harness, userCall } from '../testing/harness.ts';
+import { ensureUser, harness, userCall } from '../testing/harness.ts';
 
 let t: TestDatabase;
 let clock: Date;
@@ -267,6 +267,30 @@ describe('supersede', () => {
     expect(history[0]!.reason).toBe('superseded_by_perimeter');
     expect(history[0]!.note).toBe(`Now monitored by perimeter target ${target.id}`);
     expect(await actions()).toContain('finding.superseded');
+  });
+
+  it('clears accepted-risk fields of a superseded finding (M2)', async () => {
+    await approve();
+    const id = await domainFinding('8.8.8.10:22');
+    const approver = await ensureUser(t, 'admin');
+    await t.db
+      .update(schema.findings)
+      .set({
+        status: 'accepted_risk',
+        acceptedRiskReason: 'Bastion',
+        acceptedRiskApprovedBy: approver,
+        acceptedRiskReviewAt: new Date('2027-03-01T00:00:00.000Z'),
+      })
+      .where(eq(schema.findings.id, id));
+    const g = await makeGroup();
+    await makeTarget(g);
+    const [f] = await t.db.select().from(schema.findings).where(eq(schema.findings.id, id));
+    expect(f).toMatchObject({
+      status: 'resolved',
+      acceptedRiskReason: null,
+      acceptedRiskApprovedBy: null,
+      acceptedRiskReviewAt: null,
+    });
   });
 });
 

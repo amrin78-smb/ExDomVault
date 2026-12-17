@@ -341,7 +341,15 @@ export async function supersedeDomainPortFindings(
   if (hit.length === 0) return 0;
   await tx
     .update(findings)
-    .set({ status: 'resolved', resolvedAt: now, updatedAt: now })
+    .set({
+      status: 'resolved',
+      resolvedAt: now,
+      // As every other resolution: an accepted risk needs a fresh decision should it recur.
+      acceptedRiskReason: null,
+      acceptedRiskApprovedBy: null,
+      acceptedRiskReviewAt: null,
+      updatedAt: now,
+    })
     .where(
       inArray(
         findings.id,
