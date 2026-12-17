@@ -31,6 +31,7 @@ import {
 import { meRoutes } from './routes/me.ts';
 import { opsRoutes } from './routes/ops.ts';
 import { approvedNetworkRoutes } from './routes/networks.ts';
+import { perimeterRoutes } from './routes/perimeter.ts';
 import { reportRoutes } from './routes/reports.ts';
 import { searchRoutes } from './routes/search.ts';
 import { ruleRoutes } from './routes/rules.ts';
@@ -91,6 +92,7 @@ export function createApp(deps: AppDeps = {}) {
   authed.route('/scans', scanRoutes({ now: deps.now }));
   authed.route('/workers', workerAdminRoutes({ now: deps.now }));
   authed.route('/approved-networks', approvedNetworkRoutes({ now: deps.now }));
+  authed.route('/perimeter', perimeterRoutes({ now: deps.now }));
   authed.route('/findings', findingRoutes({ rules: deps.rules, now: deps.now }));
   authed.route('/advisories', advisoryRoutes());
   authed.route('/rules', ruleRoutes({ rules: deps.rules }));

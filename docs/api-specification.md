@@ -20,7 +20,7 @@ lists **implemented** endpoints; the full planned surface is in `docs/design.md`
   ```
 
   Codes: `bad_request`, `validation_failed`, `unauthenticated`, `forbidden`, `not_found`,
-  `method_not_allowed`, `conflict`, `rate_limited`, `internal_error`, `service_unavailable`. Internal
+  `method_not_allowed`, `conflict`, `not_covered`, `rate_limited`, `internal_error`, `service_unavailable`. Internal
   errors never include stack traces, hostnames or connection details.
 
 - **Headers:** `Cache-Control: no-store`, `Content-Security-Policy: default-src 'none';
@@ -648,6 +648,37 @@ the snapshot is intersected with the approvals active at that moment, and the he
 result to the worker, which shrinks (never widens) its scope. `port` and `tls_configuration`
 observations are rejected unless their address lies in that intersection at ingestion time. Revoking or
 letting an approval lapse therefore stops further probes of it within one heartbeat interval.
+
+## Perimeter IP scanning (`/api/v1/perimeter`)
+
+IP-range targets scanned only while an **active** approved network (see above) contains the whole
+target. Reads need `assets:read` (admin, analyst, asset_owner, viewer); group and target management
+needs `scan_policies:manage`; marking/revoking expected ports needs `findings:accept_risk`. All writes
+are audited in the same transaction. Targets are disabled, never deleted. `POST /targets/:id/scans`
+is added with the scheduling work and is not yet available.
+
+| Endpoint                                     | Permission             | Result                                                                                                                                      |
+| -------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /perimeter/groups`                      | `assets:read`          | `{ items: PerimeterGroup[] }` (with `targetCount`)                                                                                          |
+| `POST /perimeter/groups`                     | `scan_policies:manage` | `201 PerimeterGroup`; `409 conflict` on a duplicate name. Audit `perimeter.group_created`                                                   |
+| `PATCH /perimeter/groups/:id`                | `scan_policies:manage` | `{ name?, description? }` -> `PerimeterGroup`. Audit `perimeter.group_updated`                                                              |
+| `DELETE /perimeter/groups/:id`               | `scan_policies:manage` | `204`; `409 conflict` while the group has targets. Audit `perimeter.group_deleted`                                                          |
+| `GET /perimeter/targets`                     | `assets:read`          | `{ items: PerimeterTarget[] }`; `coverage` is `null` ("Not covered") when no active network covers it                                       |
+| `POST /perimeter/targets`                    | `scan_policies:manage` | `{ groupId, cidr, label, criticality }` -> `201 PerimeterTarget`                                                                            |
+| `GET /perimeter/targets/:id`                 | `assets:read`          | `PerimeterTargetDetail`: target, latest open `ports` (with expected marking and finding ids), latest `sweeps` per address, 10 `recentScans` |
+| `PATCH /perimeter/targets/:id`               | `scan_policies:manage` | `{ label?, criticality?, enabled?, groupId? }` -> `PerimeterTarget`                                                                         |
+| `POST /perimeter/targets/:id/expected-ports` | `findings:accept_risk` | `{ ip, port, note, reviewBy }` -> `201 { id, targetId, ip, port, note, reviewBy }`                                                          |
+| `POST /perimeter/expected-ports/:id/revoke`  | `findings:accept_risk` | `{ reason }` -> `204`; `409 conflict` if already revoked                                                                                    |
+
+Target rules: public unicast only; IPv4 prefix `>= /24`; IPv6 exactly `/128` (`400 validation_failed`
+otherwise). `409 not_covered` when no active approved network contains the whole target (also when
+re-enabling). `409 conflict` when it overlaps another enabled target. Creating or re-enabling a target
+resolves active **domain** `EXP-001`/`EXP-002` findings on addresses inside it (history reason
+`superseded_by_perimeter`, audit `finding.superseded` with the count), since domain jobs skip port
+checks for perimeter addresses. Disabling sets `disabledAt` and cancels queued jobs / flags running
+jobs (audit `perimeter.target_disabled`). Expected ports: the address must lie inside the target;
+`reviewBy` must be in the future and within 12 months; one active marking per address and port
+(`409 conflict`); a marking whose review date has passed no longer suppresses findings.
 
 ## Scanning workers (administration) — `settings:manage`
 

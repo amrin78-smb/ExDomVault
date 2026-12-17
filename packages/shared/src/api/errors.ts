@@ -9,6 +9,7 @@ export const ERROR_CODES = [
   'not_found',
   'method_not_allowed',
   'conflict',
+  'not_covered',
   'rate_limited',
   'internal_error',
   'service_unavailable',

@@ -23,7 +23,16 @@ import { isUniqueViolation } from './domains.ts';
 import { activeNetworkCidrs } from './networks.ts';
 import { enforceScanQuotas } from './quotas.ts';
 
-const { assets, domains, scanJobs, scanJobTargets, scanProfiles, users, workerRegistry } = schema;
+const {
+  assets,
+  domains,
+  perimeterTargets,
+  scanJobs,
+  scanJobTargets,
+  scanProfiles,
+  users,
+  workerRegistry,
+} = schema;
 
 export type ScanJobRow = typeof scanJobs.$inferSelect;
 type DomainRow = typeof domains.$inferSelect;
@@ -420,6 +429,7 @@ const jobSelect = {
   fqdn: domains.fqdn,
   requesterEmail: users.email,
   workerName: workerRegistry.name,
+  perimeterLabel: perimeterTargets.label,
 };
 
 export function baseJobQuery(db: Database) {
@@ -427,6 +437,7 @@ export function baseJobQuery(db: Database) {
     .select(jobSelect)
     .from(scanJobs)
     .leftJoin(domains, eq(domains.id, scanJobs.domainId))
+    .leftJoin(perimeterTargets, eq(perimeterTargets.id, scanJobs.perimeterTargetId))
     .leftJoin(users, eq(users.id, scanJobs.requestedBy))
     .leftJoin(workerRegistry, eq(workerRegistry.id, scanJobs.workerId));
 }
@@ -436,9 +447,13 @@ type JobJoinRow = {
   fqdn: string | null;
   requesterEmail: string | null;
   workerName: string | null;
+  perimeterLabel: string | null;
 };
 
-function toJobDto(r: JobJoinRow, counts: Record<ScanTargetStatus, number> | undefined): ScanJob {
+export function toJobDto(
+  r: JobJoinRow,
+  counts: Record<ScanTargetStatus, number> | undefined,
+): ScanJob {
   const j = r.job;
   const snapshot = j.scopeSnapshot as Partial<ScopeSnapshot>;
   return {
@@ -446,8 +461,10 @@ function toJobDto(r: JobJoinRow, counts: Record<ScanTargetStatus, number> | unde
     jobType: j.jobType,
     profile: j.profile,
     domain: j.domainId && r.fqdn ? { id: j.domainId, fqdn: r.fqdn } : null,
-    // No perimeter_target_id column yet (perimeter scanning, later task).
-    perimeterTarget: null,
+    perimeterTarget:
+      j.perimeterTargetId && r.perimeterLabel
+        ? { id: j.perimeterTargetId, label: r.perimeterLabel }
+        : null,
     status: j.status,
     priority: j.priority,
     reason: j.reason,
