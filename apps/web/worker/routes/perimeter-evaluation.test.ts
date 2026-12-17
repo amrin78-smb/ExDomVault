@@ -3,6 +3,8 @@ import { schema } from '@exdomainvault/database';
 import { createTestDatabase, type TestDatabase } from '@exdomainvault/database/testing';
 import {
   claimResponseSchema,
+  perimeterTargetDetailSchema,
+  perimeterTargetSchema,
   workerCredentialCreatedResponseSchema,
   type ClaimedJob,
   type Role,
@@ -436,6 +438,60 @@ describe('perimeter evaluation', () => {
     );
     expect(await evaluateJob(t.db, q, clock)).toMatchObject({ created: 1 });
     expect([...(await byKey()).keys()]).toEqual([`PERIM-002 scan-reliability:${IP}`]);
+  });
+
+  it('target read model: open ports follow the latest trusted sweep; timed-out sweeps are visible (I3)', async () => {
+    const targetId = await makeTarget();
+    const detail = async () =>
+      perimeterTargetDetailSchema.parse(
+        await (await call('viewer', 'GET', `/perimeter/targets/${targetId}`)).json(),
+      );
+
+    await fullSweep(targetId, [RDP, HTTPS], 5);
+    const s1At = clock;
+    let d = await detail();
+    expect(d.ports.map((p) => p.port)).toEqual([443, 3389]);
+    expect(d.target).toMatchObject({ openPorts: 2, lastFullSweepAt: s1At.toISOString() });
+    expect(d.sweeps[0]).toMatchObject({ resultStatus: 'success', hostTimedOut: false });
+
+    // A reliable sweep without RDP: RDP is no longer listed as open (nor counted as unexpected).
+    advance();
+    await fullSweep(targetId, [HTTPS], 5);
+    const s2At = clock;
+    d = await detail();
+    expect(d.ports.map((p) => p.port)).toEqual([443]);
+    expect(d.target).toMatchObject({ openPorts: 1, unexpectedOpenPorts: 1 });
+
+    // A quick scan after it finds 443 closed: no open port left.
+    advance();
+    await runJob(targetId, 'quick', (tid) =>
+      QUICK_PORTS.map((port) => portObs(tid(IP), { port }, 'closed')),
+    );
+    d = await detail();
+    expect(d.ports).toEqual([]);
+    expect(d.target.openPorts).toBe(0);
+
+    // A sweep cut short by the host timeout: the job succeeds but the sweep is partial. It does not
+    // count as the last full sweep and is shown as timed out.
+    advance();
+    await runJob(targetId, 'full', (tid) => [
+      {
+        ...sweepObs(tid(IP), { open: 0, closed: 0 }),
+        resultStatus: 'partial',
+        evidence: { method: 'nmap-sT', hostTimedOut: true },
+      },
+    ]);
+    d = await detail();
+    expect(d.target.lastFullSweepAt).toBe(s2At.toISOString());
+    expect(d.sweeps).toHaveLength(1);
+    expect(d.sweeps[0]).toMatchObject({ ip: IP, resultStatus: 'partial', hostTimedOut: true });
+    const list = (await (await call('viewer', 'GET', '/perimeter/targets')).json()) as {
+      items: unknown[];
+    };
+    expect(perimeterTargetSchema.parse(list.items[0])).toMatchObject({
+      lastFullSweepAt: s2At.toISOString(),
+      openPorts: 0,
+    });
   });
 
   it('defers a job while an earlier job of the same target is unevaluated', async () => {

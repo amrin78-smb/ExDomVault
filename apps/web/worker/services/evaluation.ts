@@ -18,25 +18,17 @@ import {
   type DnsRecordType,
 } from '@exdomainvault/shared';
 import { canonicalIp } from '@exdomainvault/shared/net';
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNull,
-  lt,
-  ne,
-  notInArray,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { errorFields, type Logger } from '../lib/logger.ts';
 import { lookalikeContext, loadLookalikeObservations } from './lookalikes.ts';
 import { activeExpectedPorts } from './perimeter.ts';
+import {
+  latestPerimeterPorts,
+  SWEEP_HISTORY_DAYS,
+  trustedSweeps,
+  type PortRow,
+  type SweepRow,
+} from './perimeter-baseline.ts';
 import { domainAuthorisedForActive, type ScanJobRow } from './scans.ts';
 import { refreshDueDates } from './sla.ts';
 import { loadSoftwareIntel, upsertSoftwareInventory } from './software.ts';
@@ -594,9 +586,7 @@ type DnsRow = typeof dnsObservations.$inferSelect;
 type RegRow = typeof registrationObservations.$inferSelect;
 type TlsRow = typeof tlsObservations.$inferSelect;
 type HttpRow = typeof httpObservations.$inferSelect;
-type PortRow = typeof portObservations.$inferSelect;
 type DiscoveryRow = typeof discoveryObservations.$inferSelect;
-type SweepRow = typeof portSweepObservations.$inferSelect;
 
 const base = (r: {
   resultStatus: DnsRow['resultStatus'];
@@ -850,115 +840,6 @@ async function previousObservations(
   return toSet({ dns, registration, tls, http, ports, discovery });
 }
 
-/** Earlier full sweeps per address replayed to find the latest trusted one. */
-const SWEEP_HISTORY = 10;
-
-/** Jobs that completed at or after `(completedAt, jobId)` (the same total order as `earlierThan`). */
-function atOrAfter(completedAt: Date, jobId: string): SQL {
-  return or(
-    gt(scanJobs.completedAt, completedAt),
-    and(eq(scanJobs.completedAt, completedAt), gte(scanJobs.id, jobId)),
-  ) as SQL;
-}
-
-interface PastSweep {
-  row: SweepRow;
-  ip: string;
-  jobId: string;
-  completedAt: Date;
-}
-
-/**
- * The latest TRUSTED earlier full sweep of each address. Replays each address's recent sweeps oldest
- * first with the reliability rule of `unreliableAddresses` (baseline = the open ports of the
- * previous trusted sweep): a SYN-proxy sweep, or one in which none of the baseline's open ports
- * answered and no port answered closed, looked blocked and is no baseline. When the history is
- * truncated, the oldest sweeps in the window are judged without a baseline (trusted only if some
- * port answered).
- */
-async function trustedSweeps(
-  tx: Database,
-  earlier: SQL | undefined,
-): Promise<{ trusted: Map<string, PastSweep>; synProxyLatest: SweepRow[] }> {
-  const cap = MAX_OBSERVATIONS_PER_KIND;
-  const sw = portSweepObservations;
-  const rows = await tx
-    .select({ o: sw, completedAt: scanJobs.completedAt })
-    .from(sw)
-    .innerJoin(scanJobs, eq(scanJobs.id, sw.scanJobId))
-    .where(and(earlier, eq(sw.resultStatus, 'success')))
-    .orderBy(desc(scanJobs.completedAt), desc(scanJobs.id), desc(sw.observedAt), desc(sw.id))
-    .limit(cap);
-  const capped = rows.length === cap;
-  const byIp = new Map<string, PastSweep[]>(); // newest first
-  const truncated = new Set<string>();
-  for (const r of rows) {
-    if (!r.completedAt) continue;
-    const ip = ipText(r.o.ipAddress);
-    let list = byIp.get(ip);
-    if (!list) byIp.set(ip, (list = []));
-    if (list.length >= SWEEP_HISTORY) {
-      truncated.add(ip);
-      continue;
-    }
-    list.push({ row: r.o, ip, jobId: r.o.scanJobId, completedAt: r.completedAt });
-  }
-  if (byIp.size === 0) return { trusted: new Map(), synProxyLatest: [] };
-  // The latest sweep of an address suspected a SYN proxy: a quick scan after it is not trusted
-  // either (the rules see it in `previous.portSweeps`; it is never a baseline).
-  const synProxyLatest = [...byIp.values()]
-    .map((list) => list[0]!.row)
-    .filter((row) => row.synProxySuspected);
-
-  // Open ports each sweep job found per address (sweeps upload only their open ports). A `partial`
-  // open port counts: stage 1 proved it open, only service identification failed.
-  const p = portObservations;
-  const jobIds = [...new Set([...byIp.values()].flat().map((s) => s.jobId))];
-  const opened = await tx
-    .select({ jobId: p.scanJobId, ip: p.ipAddress, port: p.port })
-    .from(p)
-    .where(
-      and(
-        inArray(p.scanJobId, jobIds),
-        inArray(p.ipAddress, [...byIp.keys()]),
-        inArray(p.resultStatus, ['success', 'partial']),
-        eq(p.state, 'open'),
-      ),
-    )
-    .orderBy(asc(p.scanJobId), asc(p.ipAddress), asc(p.port))
-    .limit(cap);
-  const openOf = new Map<string, Set<number>>();
-  for (const o of opened) {
-    const key = `${o.jobId}|${ipText(o.ip)}`;
-    let set = openOf.get(key);
-    if (!set) openOf.set(key, (set = new Set()));
-    set.add(o.port);
-  }
-
-  const out = new Map<string, PastSweep>();
-  for (const [ip, newestFirst] of byIp) {
-    let baseline: Set<number> | null = capped || truncated.has(ip) ? null : new Set();
-    let trusted: PastSweep | undefined;
-    for (const s of [...newestFirst].reverse()) {
-      const open = openOf.get(`${s.jobId}|${ip}`) ?? new Set<number>();
-      const { row } = s;
-      let ok: boolean;
-      if (row.synProxySuspected) ok = false;
-      else if (baseline === null) ok = row.open + row.closed > 0;
-      else {
-        const before = [...baseline].filter((port) => port >= row.portFrom && port <= row.portTo);
-        ok = before.length === 0 || before.some((port) => open.has(port)) || row.closed > 0;
-      }
-      if (ok) {
-        trusted = s;
-        baseline = open;
-      }
-    }
-    if (trusted) out.set(ip, trusted);
-  }
-  return { trusted: out, synProxyLatest };
-}
-
 /**
  * The last known-good state of a perimeter target before this job (Controller Ruling 5). Sweeps
  * upload only OPEN ports, so "latest observation per ip+port" would keep a port that has since
@@ -987,39 +868,11 @@ async function previousPerimeterObservations(
     earlierThan(job, completedAt),
   );
 
-  const { trusted, synProxyLatest } = await trustedSweeps(tx, earlier);
-
-  const p = portObservations;
-  const sinceTrusted =
-    trusted.size === 0
-      ? undefined
-      : or(
-          notInArray(p.ipAddress, [...trusted.keys()]),
-          ...[...trusted.values()].map((s) =>
-            and(eq(p.ipAddress, s.ip), atOrAfter(s.completedAt, s.jobId)),
-          ),
-        );
-  const answered = sql`exists (
-    select 1 from port_observations p2
-    where p2.scan_job_id = ${p.scanJobId} and p2.ip_address = ${p.ipAddress}
-      and ((p2.result_status = 'success' and p2.state <> 'filtered')
-        or (p2.result_status = 'partial' and p2.state = 'open'))
-  )`;
-  // Successful observations, plus `partial` OPEN ports (state proven by stage 1; only the service
-  // identification failed): otherwise a still-open port would look absent from its trusted sweep.
-  const usable = or(
-    eq(p.resultStatus, 'success'),
-    and(eq(p.resultStatus, 'partial'), eq(p.state, 'open')),
-  );
-  const ports = (
-    await tx
-      .selectDistinctOn([p.ipAddress, p.port], { o: p })
-      .from(p)
-      .innerJoin(scanJobs, eq(scanJobs.id, p.scanJobId))
-      .where(and(earlier, usable, sinceTrusted, answered))
-      .orderBy(asc(p.ipAddress), asc(p.port), desc(p.observedAt), desc(p.id))
-      .limit(cap)
-  ).map((r) => r.o);
+  const { trusted, synProxyLatest } = await trustedSweeps(tx, earlier, {
+    cap,
+    since: new Date(completedAt.getTime() - SWEEP_HISTORY_DAYS * 86_400_000),
+  });
+  const ports = await latestPerimeterPorts(tx, earlier, trusted, { cap });
 
   const t = tlsObservations;
   const tls = (

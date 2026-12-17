@@ -174,6 +174,8 @@ const detail = (over: Partial<PerimeterTargetDetail> = {}): PerimeterTargetDetai
       closed: 65000,
       filtered: 533,
       synProxySuspected: false,
+      resultStatus: 'success',
+      hostTimedOut: false,
     },
     {
       ip: '203.0.113.7',
@@ -182,6 +184,8 @@ const detail = (over: Partial<PerimeterTargetDetail> = {}): PerimeterTargetDetai
       closed: 0,
       filtered: 0,
       synProxySuspected: true,
+      resultStatus: 'success',
+      hostTimedOut: false,
     },
   ],
   recentScans: [],
@@ -226,6 +230,29 @@ describe('Perimeter target page', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Full sweep' }));
     expect(await screen.findByText(/Full sweep queued/)).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ mode: 'full' });
+  });
+
+  it('marks a timed-out (partial) sweep', async () => {
+    stubApi('analyst', {
+      [PATHS.target(T1)]: ok(
+        detail({
+          sweeps: [
+            {
+              ip: '203.0.113.7',
+              observedAt: '2026-12-10T10:00:00.000Z',
+              open: 1,
+              closed: 10,
+              filtered: 40000,
+              synProxySuspected: false,
+              resultStatus: 'partial',
+              hostTimedOut: true,
+            },
+          ],
+        }),
+      ),
+    });
+    renderAt(`/perimeter/targets/${T1}`);
+    expect(await screen.findByText('Timed out / partial')).toBeInTheDocument();
   });
 
   it('shows the not-covered state and pauses scan buttons', async () => {

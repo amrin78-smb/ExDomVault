@@ -97,8 +97,12 @@ and that nothing else uses it. NVD catches up over the following cron runs.
 absence was recorded. Causes: (a) a SYN proxy or tarpit answers every port as open (more than 512 open
 ports in a full sweep, per-port results are discarded; or 90% or more of a quick scan's ports open with
 none identified; or a quick scan after a full sweep that suspected a SYN proxy); (b) an address that had open ports before now shows none open
-and none closed, which looks like an IPS dropping the scan; (c) a sweep stopped by the Nmap host
-timeout is stored `partial`.
+and none closed, which looks like an IPS dropping the scan.
+
+A sweep stopped by the Nmap host timeout does **not** raise PERIM-002: its summary is stored `partial`,
+shown as **Timed out / partial** in the target's sweep history, proves nothing closed (no finding is
+resolved by it) and does not count as the target's "Last full sweep". If every sweep of an address
+times out, see the manual full-sweep check in [deployment.md](deployment.md) (perimeter rollout).
 
 **Fix:** allowlist the scan host's public IP on the firewall's IPS/DoS policy (and exempt it from SYN
 proxy/flood protection), then run **Scan now** on the target. The finding resolves after a later

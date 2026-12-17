@@ -268,6 +268,14 @@ function SweepsCard({ sweeps }: { sweeps: PerimeterTargetDetail['sweeps'] }) {
                 <td className={`${tdClass} tabular-nums`}>{s.closed}</td>
                 <td className={`${tdClass} tabular-nums`}>{s.filtered}</td>
                 <td className={tdClass}>
+                  {(s.resultStatus !== 'success' || s.hostTimedOut) && (
+                    <span
+                      className="mr-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-inset ring-amber-600/30"
+                      title="The sweep did not finish (for example the Nmap host timeout was reached). It proves no port closed and does not count as the last full sweep."
+                    >
+                      Timed out / partial
+                    </span>
+                  )}
                   {s.synProxySuspected && (
                     <span
                       className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-inset ring-amber-600/30"

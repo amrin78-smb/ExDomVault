@@ -23,11 +23,12 @@ import {
   parseIp,
   prohibitedReason,
 } from '@exdomainvault/shared/net';
-import { and, asc, count, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNull, max, min, ne, or, sql } from 'drizzle-orm';
 import { firstRow, rowsOf } from '../lib/db.ts';
 import { ApiError } from '../lib/errors.ts';
 import { writeAudit } from './audit.ts';
 import { isUniqueViolation, type Actor } from './domains.ts';
+import { latestPerimeterPorts, SWEEP_HISTORY_DAYS, trustedSweeps } from './perimeter-baseline.ts';
 import { stopActivePerimeterJobs } from './perimeter-scans.ts';
 import { baseJobQuery, targetCounts, toJobDto } from './scans.ts';
 
@@ -38,6 +39,8 @@ const {
   perimeterExpectedPorts,
   perimeterGroups,
   perimeterTargets,
+  portObservations,
+  portSweepObservations,
   scanJobs,
 } = schema;
 
@@ -414,46 +417,62 @@ interface OpenPortRow {
   service: string | null;
   product: string | null;
   version: string | null;
-  first_seen: Date | string;
-  last_seen: Date | string;
+  firstSeen: Date;
+  lastSeen: Date;
 }
 
-/** Latest successfully observed open ports for a target (one row per address and port). */
-async function openPortRows(db: Database, targetId: string): Promise<OpenPortRow[]> {
-  return rowsOf<OpenPortRow>(
-    db,
-    sql`select ip, port, service, product, version, first_seen, last_seen from (
-          select distinct on (o.ip_address, o.port)
-                 host(o.ip_address) as ip, o.port, o.state, o.service,
-                 o.evidence->>'product' as product, o.evidence->>'version' as version,
-                 o.observed_at as last_seen,
-                 min(case when o.state = 'open' then o.observed_at end)
-                   over (partition by o.ip_address, o.port) as first_seen
-          from port_observations o
-          join scan_jobs j on j.id = o.scan_job_id
-          where j.perimeter_target_id = ${targetId}
-            and o.result_status = 'success' and o.protocol = 'tcp'
-          order by o.ip_address, o.port, o.observed_at desc
-        ) latest where state = 'open' order by ip, port`,
-  );
-}
+/** Port observations loaded per target for the read model (a /24 × 36 quick ports fits). */
+const READ_MODEL_PORT_CAP = 20_000;
 
-async function lastSucceeded(
-  db: Database,
-  targetId: string,
-  profile: string,
-): Promise<Date | null> {
-  const [row] = await db
-    .select({ at: sql<Date | null>`max(${scanJobs.completedAt})` })
-    .from(scanJobs)
+const evidenceText = (evidence: Record<string, unknown>, key: string): string | null => {
+  const v = evidence[key];
+  return typeof v === 'string' && v.length > 0 ? v : null;
+};
+
+/**
+ * The ports of a target that are open now (one row per address and port, by address then port):
+ * the same trusted-sweep baseline the rules evaluation uses (`perimeter-baseline.ts`) — the latest
+ * observation per ip+port since the address's latest trusted full sweep, so a port a later reliable
+ * sweep or quick scan found closed is no longer listed. Bounded to the sweep history window.
+ */
+async function openPortRows(db: Database, targetId: string, now: Date): Promise<OpenPortRow[]> {
+  const scope = and(eq(scanJobs.perimeterTargetId, targetId), eq(scanJobs.status, 'succeeded'));
+  const since = new Date(now.getTime() - SWEEP_HISTORY_DAYS * 86_400_000);
+  const { trusted } = await trustedSweeps(db, scope, { cap: READ_MODEL_PORT_CAP, since });
+  const latest = (
+    await latestPerimeterPorts(db, scope, trusted, { cap: READ_MODEL_PORT_CAP, since })
+  ).filter((o) => o.state === 'open' && o.protocol === 'tcp');
+  if (latest.length === 0) return [];
+  // First seen: the earliest open sighting of each listed address+port.
+  const o = portObservations;
+  const first = await db
+    .select({ ip: o.ipAddress, port: o.port, at: min(o.observedAt) })
+    .from(o)
+    .innerJoin(scanJobs, eq(scanJobs.id, o.scanJobId))
     .where(
       and(
         eq(scanJobs.perimeterTargetId, targetId),
-        eq(scanJobs.profile, profile),
-        eq(scanJobs.status, 'succeeded'),
+        eq(o.state, 'open'),
+        inArray(o.resultStatus, ['success', 'partial']),
+        inArray(o.port, [...new Set(latest.map((r) => r.port))]),
       ),
-    );
-  return row?.at ? new Date(row.at) : null;
+    )
+    .groupBy(o.ipAddress, o.port);
+  const firstOf = new Map(
+    first.flatMap((r) => (r.at ? [[portComponentOf(r.ip, r.port), new Date(r.at)] as const] : [])),
+  );
+  return latest.map((r) => {
+    const ip = canonicalIp(r.ipAddress) ?? r.ipAddress;
+    return {
+      ip,
+      port: r.port,
+      service: r.service,
+      product: evidenceText(r.evidence, 'product'),
+      version: evidenceText(r.evidence, 'version'),
+      firstSeen: firstOf.get(portComponentOf(ip, r.port)) ?? r.observedAt,
+      lastSeen: r.observedAt,
+    };
+  });
 }
 
 const maxSeverity = (items: Severity[]): Severity | null =>
@@ -474,24 +493,94 @@ async function activeFindings(db: Database, targetId: string) {
     .where(and(eq(findings.perimeterTargetId, targetId), ne(findings.status, 'resolved')));
 }
 
-async function statsFor(db: Database, targetId: string, now: Date): Promise<TargetStats> {
-  const [quick, full, ports, expected, found] = await Promise.all([
-    lastSucceeded(db, targetId, 'perimeter_quick'),
-    lastSucceeded(db, targetId, 'perimeter_full'),
-    openPortRows(db, targetId),
-    activeExpectedPorts(db, targetId, now),
-    activeFindings(db, targetId),
+/**
+ * Overview statistics of several targets with one grouped query per statistic (no per-target
+ * round trips), except the open ports, which follow each target's own sweep baseline.
+ * `lastFullSweepAt` is the latest SUCCESSFUL `port_sweep` (a timed-out sweep is `partial` and does
+ * not count, even though its job succeeded).
+ */
+async function statsForTargets(
+  db: Database,
+  ids: readonly string[],
+  now: Date,
+): Promise<Map<string, TargetStats & { openRows: OpenPortRow[] }>> {
+  if (ids.length === 0) return new Map();
+  const sw = portSweepObservations;
+  const e = perimeterExpectedPorts;
+  const [quick, full, expected, found, open] = await Promise.all([
+    db
+      .select({ id: scanJobs.perimeterTargetId, at: max(scanJobs.completedAt) })
+      .from(scanJobs)
+      .where(
+        and(
+          inArray(scanJobs.perimeterTargetId, [...ids]),
+          eq(scanJobs.profile, 'perimeter_quick'),
+          eq(scanJobs.status, 'succeeded'),
+        ),
+      )
+      .groupBy(scanJobs.perimeterTargetId),
+    db
+      .select({ id: scanJobs.perimeterTargetId, at: max(sw.observedAt) })
+      .from(sw)
+      .innerJoin(scanJobs, eq(scanJobs.id, sw.scanJobId))
+      .where(
+        and(
+          inArray(scanJobs.perimeterTargetId, [...ids]),
+          eq(scanJobs.status, 'succeeded'),
+          eq(sw.resultStatus, 'success'),
+        ),
+      )
+      .groupBy(scanJobs.perimeterTargetId),
+    db
+      .select({ id: e.targetId, ip: e.ipAddress, port: e.port })
+      .from(e)
+      .where(
+        and(
+          inArray(e.targetId, [...ids]),
+          isNull(e.revokedAt),
+          or(isNull(e.reviewBy), sql`${e.reviewBy} >= ${todayUtc(now)}::date`),
+        ),
+      ),
+    db
+      .select({ id: findings.perimeterTargetId, severity: findings.severity })
+      .from(findings)
+      .where(and(inArray(findings.perimeterTargetId, [...ids]), ne(findings.status, 'resolved'))),
+    Promise.all(ids.map((id) => openPortRows(db, id, now))),
   ]);
-  const expectedSet = new Set(expected);
-  return {
-    lastQuickScanAt: quick,
-    lastFullSweepAt: full,
-    openPorts: ports.length,
-    unexpectedOpenPorts: ports.filter((p) => !expectedSet.has(portComponentOf(p.ip, p.port)))
-      .length,
-    highestSeverity: maxSeverity(found.map((f) => f.severity)),
+  const at = (rows: { id: string | null; at: Date | null }[], id: string) => {
+    const v = rows.find((r) => r.id === id)?.at;
+    return v ? new Date(v) : null;
   };
+  const out = new Map<string, TargetStats & { openRows: OpenPortRow[] }>();
+  ids.forEach((id, i) => {
+    const ports = open[i] ?? [];
+    const expectedSet = new Set(
+      expected.filter((r) => r.id === id).map((r) => portComponentOf(r.ip, r.port)),
+    );
+    out.set(id, {
+      lastQuickScanAt: at(quick, id),
+      lastFullSweepAt: at(full, id),
+      openPorts: ports.length,
+      unexpectedOpenPorts: ports.filter((p) => !expectedSet.has(portComponentOf(p.ip, p.port)))
+        .length,
+      highestSeverity: maxSeverity(found.filter((f) => f.id === id).map((f) => f.severity)),
+      openRows: ports,
+    });
+  });
+  return out;
 }
+
+type StatsWithPorts = TargetStats & { openRows: OpenPortRow[] };
+
+const statsOf = (map: ReadonlyMap<string, StatsWithPorts>, id: string): StatsWithPorts =>
+  map.get(id) ?? {
+    lastQuickScanAt: null,
+    lastFullSweepAt: null,
+    openPorts: 0,
+    unexpectedOpenPorts: 0,
+    highestSeverity: null,
+    openRows: [],
+  };
 
 const targetSelect = () => ({ t: perimeterTargets, groupName: perimeterGroups.name }) as const;
 
@@ -504,14 +593,13 @@ export async function listTargets(db: Database, now: Date): Promise<PerimeterTar
       .orderBy(asc(perimeterGroups.name), asc(perimeterTargets.label), asc(perimeterTargets.id)),
     activeNetworkRows(db, now),
   ]);
-  return Promise.all(
-    rows.map(async (r) =>
-      targetDto(
-        r,
-        bestCover(networks, canonicalCidr(r.t.cidr) ?? r.t.cidr),
-        await statsFor(db, r.t.id, now),
-      ),
-    ),
+  const stats = await statsForTargets(
+    db,
+    rows.map((r) => r.t.id),
+    now,
+  );
+  return rows.map((r) =>
+    targetDto(r, bestCover(networks, canonicalCidr(r.t.cidr) ?? r.t.cidr), statsOf(stats, r.t.id)),
   );
 }
 
@@ -532,10 +620,9 @@ export async function getTargetDetail(
 ): Promise<PerimeterTargetDetail> {
   const row = await loadTarget(db, id);
   const cidr = canonicalCidr(row.t.cidr) ?? row.t.cidr;
-  const [cover, stats, openRows, expectedRows, found, sweepRows, jobRows] = await Promise.all([
+  const [cover, statsById, expectedRows, found, sweepRows, jobRows] = await Promise.all([
     coveringNetwork(db, cidr, now),
-    statsFor(db, id, now),
-    openPortRows(db, id),
+    statsForTargets(db, [id], now),
     db
       .select()
       .from(perimeterExpectedPorts)
@@ -550,10 +637,13 @@ export async function getTargetDetail(
       closed: number;
       filtered: number;
       syn: boolean;
+      result_status: PerimeterSweep['resultStatus'];
+      timed_out: boolean | null;
     }>(
       db,
       sql`select distinct on (s.ip_address) host(s.ip_address) as ip, s.observed_at,
-                 s.open, s.closed, s.filtered, s.syn_proxy_suspected as syn
+                 s.open, s.closed, s.filtered, s.syn_proxy_suspected as syn, s.result_status,
+                 (s.evidence->>'hostTimedOut')::boolean as timed_out
           from port_sweep_observations s
           join scan_jobs j on j.id = s.scan_job_id
           where j.perimeter_target_id = ${id}
@@ -565,6 +655,8 @@ export async function getTargetDetail(
       .limit(10),
   ]);
 
+  const stats = statsOf(statsById, id);
+  const openRows = stats.openRows;
   const today = todayUtc(now);
   const expectedByComponent = new Map(
     expectedRows
@@ -581,8 +673,8 @@ export async function getTargetDetail(
       service: p.service,
       product: p.product,
       version: p.version,
-      firstSeenAt: new Date(p.first_seen).toISOString(),
-      lastSeenAt: new Date(p.last_seen).toISOString(),
+      firstSeenAt: p.firstSeen.toISOString(),
+      lastSeenAt: p.lastSeen.toISOString(),
       expected: e ? { id: e.id, note: e.note ?? '', reviewBy: e.reviewBy ?? '' } : null,
       findingIds: found.filter((f) => f.component === component).map((f) => f.id),
     };
@@ -594,13 +686,16 @@ export async function getTargetDetail(
     closed: s.closed,
     filtered: s.filtered,
     synProxySuspected: s.syn,
+    resultStatus: s.result_status,
+    hostTimedOut: s.timed_out === true,
   }));
   const counts = await targetCounts(
     db,
     jobRows.map((r) => r.job.id),
   );
+  const { openRows: _open, ...targetStats } = stats;
   return {
-    target: targetDto(row, cover, stats),
+    target: targetDto(row, cover, targetStats),
     ports,
     sweeps,
     recentScans: jobRows.map((r) => toJobDto(r, counts.get(r.job.id))),
@@ -706,7 +801,12 @@ export async function createTarget(
 async function loadTargetDto(db: Database, id: string, now: Date): Promise<PerimeterTarget> {
   const row = await loadTarget(db, id);
   const cidr = canonicalCidr(row.t.cidr) ?? row.t.cidr;
-  return targetDto(row, await coveringNetwork(db, cidr, now), await statsFor(db, id, now));
+  const [cover, stats] = await Promise.all([
+    coveringNetwork(db, cidr, now),
+    statsForTargets(db, [id], now),
+  ]);
+  const { openRows: _open, ...targetStats } = statsOf(stats, id);
+  return targetDto(row, cover, targetStats);
 }
 
 export async function updateTarget(

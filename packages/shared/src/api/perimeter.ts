@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { criticalitySchema, severitySchema } from '../domain/severity.ts';
+import { observationResultSchema } from './observations.ts';
 import { scanJobSchema } from './scans.ts';
 
 /**
@@ -88,6 +89,10 @@ export const perimeterSweepSchema = z.object({
   closed: z.int().min(0),
   filtered: z.int().min(0),
   synProxySuspected: z.boolean(),
+  /** `partial`: the sweep did not finish (e.g. Nmap host timeout); it proves nothing absent. */
+  resultStatus: observationResultSchema,
+  /** Nmap stopped the sweep at the host timeout (some ports were never probed). */
+  hostTimedOut: z.boolean(),
 });
 export type PerimeterSweep = z.infer<typeof perimeterSweepSchema>;
 

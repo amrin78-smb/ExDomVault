@@ -366,6 +366,21 @@ describe('expected ports', () => {
         service: 'ms-wbt-server',
       },
     ]);
+    // "Last full sweep" is the latest successful port_sweep summary.
+    await t.db.insert(schema.portSweepObservations).values({
+      resultId: 'r3',
+      scanJobId: job!.id,
+      observedAt: done,
+      checker: 'tcp_ports',
+      checkerVersion: '1',
+      resultStatus: 'success',
+      ipAddress: '8.8.8.10',
+      portFrom: 1,
+      portTo: 65535,
+      open: 2,
+      closed: 0,
+      filtered: 65533,
+    });
     const detail = perimeterTargetDetailSchema.parse(
       await (await call('viewer', 'GET', `/perimeter/targets/${target.id}`)).json(),
     );
